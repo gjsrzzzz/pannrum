@@ -1,4 +1,4 @@
-import { Inflate } from '../../vendor/inflate.mjs';
+import { inflateRawSync } from 'node:zlib';
 import { assert, bytes, concat, looseText, safePath } from '../core/util.ts';
 
 export function crc32(value: Uint8Array): number {
@@ -59,9 +59,12 @@ export class SafeZip {
     const compressed = this.data.subarray(start, start + entry.compressedSize); let out: Uint8Array;
     if (entry.method === 0) out = new Uint8Array(compressed);
     else {
-      const chunks: Uint8Array[] = []; let total = 0; const inflater = new Inflate({ raw: true, chunkSize: 16384 });
-      inflater.onData = chunk => { total += chunk.length; assert(total <= Math.min(entry.size, maxSize), 'zip_bomb', 'ZIP expanded beyond its declared limit.', 413); chunks.push(new Uint8Array(chunk)); };
-      inflater.push(compressed, true); assert(!inflater.err, 'zip_inflate', 'Could not decompress this ZIP entry.'); out = concat(...chunks);
+      try {
+        out = inflateRawSync(compressed, { maxOutputLength: Math.max(1, entry.size) });
+      } catch (error) {
+        assert(error?.code !== 'ERR_BUFFER_TOO_LARGE', 'zip_bomb', 'ZIP expanded beyond its declared limit.', 413);
+        assert(false, 'zip_inflate', 'Could not decompress this ZIP entry.');
+      }
     }
     assert(out.length === entry.size && crc32(out) === entry.crc, 'zip_integrity', 'ZIP content failed its integrity check.'); return out;
   }
