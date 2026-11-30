@@ -104,6 +104,83 @@ test('the local bridge edits, saves, reopens and exports artwork offline in Edge
     await page.screenshot({ path: process.env.PANNRUM_TEST_SCREENSHOT });
 });
 
+test('File examples open independent SVG projects and export an animated GIF', { timeout: 60000 }, async t => {
+  const h = await harness(t);
+  const browser = await chromium.launch({ executablePath: edge, headless: true, chromiumSandbox: false });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ viewport: { width: 1440, height: 920 }, acceptDownloads: true });
+  await context.route('**/*', route => /^(http:\/\/127\.0\.0\.1:|blob:|data:)/.test(route.request().url()) ? route.continue() : route.abort());
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(h.launch.url);
+  await page.getByRole('button', { name: 'Canvas Workshop' }).click();
+  const card = page.frameLocator('#app-container iframe');
+  const ribbon = card.getByRole('region', { name: 'Editing ribbon' });
+  await ribbon.getByRole('button', { name: 'Text', exact: true }).waitFor();
+  assert.equal(await ribbon.locator('.ribbon-button svg path').count(), 20);
+  await ribbon.getByRole('button', { name: 'Crop & size', exact: true }).click();
+  await ribbon.getByRole('button', { name: 'Canvas size and crop', exact: true }).click();
+  const ribbonDialog = card.getByRole('dialog', { name: 'Canvas size and crop' });
+  await ribbonDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await ribbon.getByRole('button', { name: 'Text', exact: true }).click();
+  await ribbon.getByRole('button', { name: 'Insert text', exact: true }).click();
+  await card.getByLabel('Font family', { exact: true }).waitFor();
+  async function example(name) {
+    await card.getByRole('button', { name: 'File', exact: true }).click();
+    await card.getByText('Open Examples', { exact: true }).click();
+    await card.getByRole('button', { name, exact: true }).click();
+  }
+  await example('Coastal Field Day');
+  await card.getByRole('button', { name: 'Coast Image', exact: true }).waitFor();
+  const data = await card.locator('canvas').evaluate(async canvas => {
+    const context = canvas.getContext('2d');
+    const point = () => Array.from(context.getImageData(Math.floor(canvas.width * .4), Math.floor(canvas.height * .24), 1, 1).data);
+    for (let i = 0; i < 40; i++) {
+      const sample = point();
+      if (sample[2] > sample[0]) return sample;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return point();
+  });
+  assert.ok(data[2] > data[0], 'SVG coast art renders to the canvas');
+  await card.getByRole('button', { name: 'View', exact: true }).click();
+  await card.getByRole('button', { name: 'Background and guides', exact: true }).click();
+  await card.getByLabel('Vertical guides (px)').fill('70, 120');
+  await card.getByRole('dialog').getByRole('button', { name: 'Apply', exact: true }).click();
+  await card.getByRole('dialog').waitFor({ state: 'hidden' });
+  await card.getByRole('combobox', { name: 'Add shape' }).selectOption({ label: 'Diamond' });
+  await example('Coastal Motion Study');
+  await card.getByRole('button', { name: 'coastal-field-day •', exact: true }).click();
+  await card.getByRole('button', { name: 'Diamond Diamond', exact: true }).waitFor();
+  await card.getByRole('button', { name: 'coastal-motion-study', exact: true }).click();
+  await card.getByRole('button', { name: 'Export', exact: true }).click();
+  const dialog = card.getByRole('dialog');
+  await dialog.getByLabel('Format').selectOption('gif');
+  await dialog.getByLabel('Output width').fill('96');
+  await dialog.getByLabel('Output height').fill('57');
+  await dialog.getByLabel('Duration (seconds)').fill('1');
+  await dialog.getByLabel('Frames per second').fill('4');
+  const pending = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: 'Export' }).click();
+  const file = await pending;
+  const bytes = await fs.readFile(await file.path());
+  assert.equal(bytes.toString('ascii', 0, 6), 'GIF89a');
+  const result = await page.evaluate(async encoded => {
+    const data = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+    const decoder = new ImageDecoder({ type: 'image/gif', data });
+    await decoder.tracks.ready;
+    const track = decoder.tracks.selectedTrack;
+    const first = await decoder.decode({ frameIndex: 0 });
+    const last = await decoder.decode({ frameIndex: track.frameCount - 1 });
+    const dimensions = [first.image.displayWidth, last.image.displayHeight];
+    first.image.close(); last.image.close(); decoder.close();
+    return { frameCount: track.frameCount, dimensions };
+  }, bytes.toString('base64'));
+  assert.deepEqual(result, { frameCount: 4, dimensions: [96, 57] });
+  assert.deepEqual(errors, []);
+});
+
 test('the packaged Tauri WebView opens and edits the embedded card', { skip: !process.env.PANNRUM_NATIVE_CDP, timeout: 90_000 }, async () => {
   const endpoint = process.env.PANNRUM_NATIVE_CDP;
   let ready = false;

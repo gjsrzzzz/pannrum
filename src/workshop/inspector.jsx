@@ -17,7 +17,7 @@ export function Property({ label, value, onChange, type = 'text', ...props }) {
   </label>;
 }
 
-export function Inspector({ layer, apply, cutout, tracing }) {
+export function Inspector({ layer, apply, cutout, tracing, advanced }) {
   const [draft, setDraft] = useState({});
   const [error, setError] = useState('');
   if (!layer) return <p className="panel-empty">Select a layer to edit its properties.</p>;
@@ -32,12 +32,20 @@ export function Inspector({ layer, apply, cutout, tracing }) {
   const number = (label, key, min, max, group, scale) => field(label, key, { min, max, group, scale, numeric: true });
   const toggle = (label, key, group) => field(label, key, { group, type: 'checkbox' });
   const color = (label, key, group, placeholder) => field(label, key, { group, maxLength: 9, placeholder });
+  const choice = (label, key, group, values) => {
+    const id = group + '.' + key;
+    return <label className="field">{label}<select value={draft[id] ?? layer[group][key]}
+      onChange={e => setDraft(previous => ({ ...previous, [id]: e.target.value }))}>
+      {values.map(value => <option key={value}>{value}</option>)}
+    </select></label>;
+  };
   const text = layer.Kind === Kind.Text, image = layer.Kind === Kind.Image, stroke = layer.Kind === Kind.Stroke;
   const scaled = { Opacity: 100, Brightness: 100, 'Photo.Contrast': 100, 'Photo.Saturation': 100 };
 
   function submit() {
     if (!Object.keys(draft).length) return;
-    const next = { ...layer, Appearance: { ...layer.Appearance }, Typography: { ...layer.Typography }, Photo: { ...layer.Photo } };
+    const next = { ...layer, Appearance: { ...layer.Appearance }, Typography: { ...layer.Typography }, Photo: { ...layer.Photo },
+      Transform: { ...layer.Transform }, Brush: { ...layer.Brush }, Web: { ...layer.Web } };
     try {
       for (const [id, value] of Object.entries(draft)) {
         const [first, second] = id.split('.');
@@ -45,7 +53,7 @@ export function Inspector({ layer, apply, cutout, tracing }) {
         const key = second ?? first, previous = group[key];
         if (typeof previous === 'number' && String(value).trim() === '') throw Error('Enter a value for ' + key + '.');
         group[key] = typeof previous === 'number' ? Number(value) / (scaled[id] ?? 1)
-          : key === 'GradientColor' ? (value.trim() || null) : value;
+          : key === 'GradientColor' || key === 'Colorize' ? (value.trim() || null) : value;
       }
       apply(parseLayer(next));
       setError('');
@@ -64,38 +72,65 @@ export function Inspector({ layer, apply, cutout, tracing }) {
       {number('Opacity (%)', 'Opacity', 0, 100, undefined, 100)}
     </div>
     {toggle('Visible', 'Visible')}
+    <details data-section="transform"><summary>Transform</summary>
+      {number('Shear (°)', 'Shear', -65, 65, 'Transform')}
+      {toggle('Mirror left to right', 'FlipX', 'Transform')}{toggle('Mirror top to bottom', 'FlipY', 'Transform')}
+      {layer.Kind === Kind.Callout && number('Callout tip', 'Adjust', .05, .95, 'Transform')}
+    </details>
     {!image && color('Colour (hex)', 'Color')}
-    {stroke && number('Brush width', 'BrushWidth', 1, 200)}
+    {stroke && <details data-section="brush"><summary>Path and brush</summary>
+      {number('Brush width', 'BrushWidth', 1, 200)}
+      {choice('Brush style', 'Style', 'Brush', ['plain','chalk','marker','stamp','ribbon','theme'])}
+      {toggle('Smooth curve', 'Curve', 'Brush')}{toggle('Close and fill path', 'Closed', 'Brush')}
+      {toggle('Start arrowhead', 'Start', 'Brush')}{toggle('End arrowhead', 'End', 'Brush')}
+    </details>}
     {text && <>
       <label className="field">Text<textarea maxLength="4000" value={draft.Caption ?? layer.Caption}
         onChange={e => setDraft(previous => ({ ...previous, Caption: e.target.value }))} /></label>
       {number('Font size', 'FontSize', 1, 600)}
-      <details><summary>Typography</summary>
+      <details data-section="typography"><summary>Typography</summary>
         {field('Font family', 'Font', { group: 'Typography', maxLength: 150 })}
         <div className="field-grid">{toggle('Bold', 'Bold', 'Typography')}{toggle('Italic', 'Italic', 'Typography')}</div>
+        {toggle('Smooth text edges', 'Smoothing', 'Typography')}
+        {choice('Text flow', 'Flow', 'Typography', ['horizontal','vertical'])}
+        {number('Text bend (°)', 'Bend', -360, 360, 'Typography')}
         <label className="field">Alignment<select value={draft['Typography.Alignment'] ?? layer.Typography.Alignment}
           onChange={e => setDraft(previous => ({ ...previous, 'Typography.Alignment': e.target.value }))}>
           <option value="0">Left</option><option value="1">Centre</option><option value="2">Right</option>
         </select></label>
       </details>
     </>}
-    {!image && <details><summary>Gradient and outline</summary>
+    {!image && <details data-section="appearance"><summary>Gradient and outline</summary>
       {color('Second colour (hex)', 'GradientColor', 'Appearance', 'None')}
       {number('Gradient angle (°)', 'GradientAngle', -360, 360, 'Appearance')}
+      {choice('Fill pattern', 'Pattern', 'Appearance', ['none','paper','linen','waves','dots','image'])}
+      {number('Pattern scale', 'PatternScale', .1, 12, 'Appearance')}
+      <div className="field-grid">{number('Pattern offset X', 'PatternX', -1000, 1000, 'Appearance')}
+        {number('Pattern offset Y', 'PatternY', -1000, 1000, 'Appearance')}</div>
       {!stroke && <>{color('Outline colour (hex)', 'OutlineColor', 'Appearance')}
         {number('Outline width', 'OutlineWidth', 0, 200, 'Appearance')}</>}
+      {choice('Edge profile', 'Edge', 'Appearance', ['solid','dash','dot','double','triple'])}
     </details>}
-    <details><summary>Drop shadow</summary>
+    <details data-section="soft-edge"><summary>Soft edge</summary>{number('Edge feather', 'Feather', 0, 1, 'Appearance')}</details>
+    <details data-section="shadow"><summary>Drop shadow</summary>
       {color('Shadow colour (hex)', 'ShadowColor', 'Appearance')}
       <div className="field-grid">{number('Offset X', 'ShadowX', -1000, 1000, 'Appearance')}
         {number('Offset Y', 'ShadowY', -1000, 1000, 'Appearance')}</div>
+      {number('Softness', 'ShadowBlur', 0, 100, 'Appearance')}
+      {number('Fade out', 'Fade', 0, 1, 'Appearance')}
     </details>
     {image && <>
-      <details><summary>Photo adjustments</summary>
+      <details data-section="photo"><summary>Photo adjustments</summary>
         {number('Brightness (%)', 'Brightness', -100, 100, undefined, 100)}
         {number('Contrast (%)', 'Contrast', -100, 100, 'Photo', 100)}
         {number('Saturation (%)', 'Saturation', 0, 200, 'Photo', 100)}
         {toggle('Grayscale', 'Grayscale')}{toggle('Negative', 'Negative', 'Photo')}
+        {number('Hue (°)', 'Hue', -180, 180, 'Photo')}
+        {number('Tint', 'Tint', -1, 1, 'Photo')}
+        {number('Blur / sharpen', 'Blur', -12, 12, 'Photo')}
+        <div className="field-grid">{number('Red balance', 'Red', -1, 1, 'Photo')}
+          {number('Green balance', 'Green', -1, 1, 'Photo')}{number('Blue balance', 'Blue', -1, 1, 'Photo')}</div>
+        {color('Colorize (hex)', 'Colorize', 'Photo', 'None')}
       </details>
       <details><summary>Flip and cutout</summary>
         {toggle('Flip horizontally', 'FlipHorizontal', 'Photo')}
@@ -107,8 +142,16 @@ export function Inspector({ layer, apply, cutout, tracing }) {
         </div>
       </details>
     </>}
+    <details data-section="web"><summary>Web and animation</summary>
+      {field('Link', 'Link', { group: 'Web', maxLength: 2048 })}
+      {choice('Rollover', 'Rollover', 'Web', ['none','lift','dim','brighten'])}
+      {choice('Animation preset', 'Animation', 'Web', ['none','pulse','float','spin','fade'])}
+      {toggle('Export as slice', 'Slice', 'Web')}
+    </details>
     {error && <p role="alert">{error}</p>}
     <button type="button" className="accent apply" disabled={!Object.keys(draft).length}
       onClick={event => { if (event.currentTarget.form.reportValidity()) submit(); }}>Apply changes</button>
+    {Object.keys(draft).length > 0 && <button type="button" onClick={() => { setDraft({}); setError(''); }}>Reset changes</button>}
+    {advanced}
   </form>;
 }
