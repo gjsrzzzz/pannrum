@@ -1,0 +1,105 @@
+import { z } from 'zod';
+
+export const Kind = { Rectangle: 0, Ellipse: 1, Text: 2, Image: 3, Triangle: 4, Star: 5, Arrow: 6, Stroke: 7 };
+export const kindNames = Object.keys(Kind);
+export const maxSide = 8192;
+export const maxPixels = 24_000_000;
+export const maxFile = 160 * 1024 * 1024;
+export const maxLayers = 250;
+export const maxPoints = 4096;
+const maxImage = 45 * 1024 * 1024;
+const number = (minimum, maximum) => z.number().min(minimum).max(maximum);
+const color = z.string().regex(/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i);
+const appearance = z.object({
+  GradientColor: color.nullable().default(null), GradientAngle: number(-360, 360).default(90),
+  OutlineColor: color.default('#162329'), OutlineWidth: number(0, 200).default(0),
+  ShadowColor: color.default('#66000000'), ShadowX: number(-1000, 1000).default(0), ShadowY: number(-1000, 1000).default(0)
+});
+const typography = z.object({
+  Font: z.string().trim().min(1).max(150).default('Segoe UI'), Bold: z.boolean().default(false),
+  Italic: z.boolean().default(false), Alignment: number(0, 2).int().default(0)
+});
+const photo = z.object({
+  Contrast: number(-1, 1).default(0), Saturation: number(0, 2).default(1), Negative: z.boolean().default(false),
+  FlipHorizontal: z.boolean().default(false), FlipVertical: z.boolean().default(false), Cutout: number(0, 2).int().default(0)
+});
+const layerSchema = z.object({
+  Kind: number(0, 7).int().default(0), Name: z.string().max(150).default('Layer'),
+  X: number(-32768, 32768).default(0), Y: number(-32768, 32768).default(0),
+  Width: number(1, maxSide).default(200), Height: number(1, maxSide).default(120),
+  Angle: number(-360, 360).default(0), Opacity: number(0, 1).default(1), Visible: z.boolean().default(true),
+  Color: color.default('#26726D'), Caption: z.string().max(4000).default('Your text'),
+  FontSize: number(1, 600).default(36), Brightness: number(-1, 1).default(0), Grayscale: z.boolean().default(false),
+  ImagePng: z.string().max(Math.ceil(maxImage / 3) * 4).nullable().default(null),
+  Path: z.array(z.object({ X: number(0, 1), Y: number(0, 1) })).max(maxPoints).nullable().default(null),
+  Appearance: appearance.prefault({}), Typography: typography.prefault({}), Photo: photo.prefault({}),
+  BrushWidth: number(1, 200).default(8)
+}).refine(layer => layer.Kind !== Kind.Image || /^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(layer.ImagePng ?? ''),
+  { path: ['ImagePng'], message: 'Expected embedded PNG bytes.' })
+  .refine(layer => (layer.Path?.length ?? 0) >= (layer.Photo.Cutout === 2 ? 3 : layer.Kind === Kind.Stroke ? 1 : 0),
+    { path: ['Path'], message: 'The drawing or cutout has too few points.' });
+const projectSchema = z.object({
+  Width: number(1, maxSide).int(), Height: number(1, maxSide).int(),
+  Background: color, Layers: z.array(layerSchema).max(maxLayers)
+}).refine(project => project.Width * project.Height <= maxPixels, { message: 'Canvas exceeds 24 megapixels.' });
+
+export const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+export const blank = (Width = 1200, Height = 800, Background = '#FFFFFF') => ({ Width, Height, Background, Layers: [] });
+export function makeLayer(Kind, values = {}) {
+  const defaults = {
+    Name: kindNames[Kind], X: 48, Y: 48, Width: 200, Height: 120, Angle: 0, Opacity: 1, Visible: true,
+    Color: '#26726D', Caption: 'Your text', FontSize: 36, Brightness: 0, Grayscale: false, ImagePng: null,
+    Path: null, BrushWidth: 8
+  };
+  return { ...defaults, ...values, Kind, Appearance: appearance.parse(values.Appearance ?? {}),
+    Typography: typography.parse(values.Typography ?? {}), Photo: photo.parse(values.Photo ?? {}) };
+}
+export function parseLayer(layer) {
+  const parsed = layerSchema.safeParse(layer);
+  if (!parsed.success) throw Error('Check ' + (parsed.error.issues[0].path.join(' / ') || 'layer settings') + '.');
+  return parsed.data;
+}
+export function parseProject(value) {
+  const parsed = projectSchema.safeParse(value);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw Error(issue.path.length ? 'Invalid project field ' + issue.path.join(' / ') + '.' : issue.message);
+  }
+  return parsed.data;
+}
+export function resize(project, width, height, background, left, top) {
+  return parseProject({ Width: width, Height: height, Background: background,
+    Layers: project.Layers.map(layer => ({ ...layer, X: layer.X - left, Y: layer.Y - top })) });
+}
+export function inversePoint(layer, point) {
+  const angle = -layer.Angle * Math.PI / 180;
+  const cx = layer.X + layer.Width / 2, cy = layer.Y + layer.Height / 2;
+  const dx = point.X - cx, dy = point.Y - cy;
+  return { X: cx + dx * Math.cos(angle) - dy * Math.sin(angle), Y: cy + dx * Math.sin(angle) + dy * Math.cos(angle) };
+}
+export function normalizePoint(layer, point) {
+  return { X: clamp((point.X - layer.X) / layer.Width, 0, 1), Y: clamp((point.Y - layer.Y) / layer.Height, 0, 1) };
+}
+export function stroke(points, line, Color, BrushWidth) {
+  const xs = points.map(p => p.X), ys = points.map(p => p.Y);
+  const X = Math.min(...xs), Y = Math.min(...ys);
+  const box = { X, Y, Width: Math.max(1, Math.max(...xs) - X), Height: Math.max(1, Math.max(...ys) - Y) };
+  return makeLayer(Kind.Stroke, { ...box, Color, BrushWidth, Name: line ? 'Line' : 'Brush stroke',
+    Path: points.map(point => normalizePoint(box, point)) });
+}
+export function example() {
+  return { ...blank(1080, 700, '#E9D8BA'), Layers: [
+    makeLayer(Kind.Rectangle, { Name: 'Ink border', X: 40, Y: 40, Width: 1000, Height: 620, Color: '#102C32' }),
+    makeLayer(Kind.Rectangle, { Name: 'Twilight', X: 53, Y: 53, Width: 974, Height: 594, Color: '#234751',
+      Appearance: { GradientColor: '#102D34', GradientAngle: 96 } }),
+    makeLayer(Kind.Ellipse, { Name: 'Sun', X: 663, Y: 105, Width: 229, Height: 229, Color: '#FFBE78',
+      Appearance: { GradientColor: '#E8785E', GradientAngle: 105 } }),
+    makeLayer(Kind.Triangle, { Name: 'Rear ridge', X: 467, Y: 238, Width: 490, Height: 308, Color: '#457F79' }),
+    makeLayer(Kind.Triangle, { Name: 'Front ridge', X: 557, Y: 331, Width: 432, Height: 215, Color: '#285956' }),
+    makeLayer(Kind.Rectangle, { Name: 'Lake', X: 53, Y: 544, Width: 974, Height: 103, Color: '#143B3F' }),
+    makeLayer(Kind.Stroke, { Name: 'Reflection', X: 714, Y: 570, Width: 126, Height: 1, Color: '#CD946F',
+      BrushWidth: 4, Path: [{ X: 0, Y: 0 }, { X: 1, Y: 0 }] }),
+    makeLayer(Kind.Text, { Name: 'Title', X: 99, Y: 204, Width: 540, Height: 246, Color: '#FFF0CF',
+      Caption: 'After the\nrain', FontSize: 94, Typography: { Font: 'Georgia' } })
+  ] };
+}

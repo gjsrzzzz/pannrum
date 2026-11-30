@@ -1,0 +1,13 @@
+{
+  "manifest_version": "0.3",
+  "name": "canvas-workshop",
+  "display_name": "Canvas Workshop",
+  "version": "0.1.0",
+  "description": "Compose images with editable photo, drawing, shape, and text layers.",
+  "author": { "name": "Pannrum contributors" },
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.cjs",
+    "mcp_config": { "command": "node", "args": ["${__dirname}/server/index.cjs"] }
+  }
+}

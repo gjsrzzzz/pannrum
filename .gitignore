@@ -1,0 +1,9 @@
+node_modules/
+.tmp/
+.env*
+desktop-dist/
+dist/
+src-tauri/resources/
+src-tauri/target/
+src-tauri/gen/
+*.canvaswork

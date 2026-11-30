@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { MemoryKV } from '../../src/core/memory.ts';
+import { HostChat } from '../../scripts/host/chat.mjs';
+
+test('Responses tool loop preserves reasoning, activates skills, streams and replays exact SHA matches', async t => {
+  const recordings = path.resolve('.tmp/host-cache-' + crypto.randomUUID());
+  t.after(() => fs.rm(recordings, { recursive: true, force: true }));
+  const store = new MemoryKV(); let requests = 0, actions = 0;
+  const plugins = { plugins: new Map([['sample', { skills: [{ name: 'writing', description: 'Write clearly', content: 'Use plain language.' }] }]]),
+    tools: async () => ({ tools: [{ type: 'function', name: 'sample__read', parameters: { type: 'object', properties: {} }, strict: false }], mapping: { sample__read: { id: 'sample', name: 'read' } } }),
+    call: async () => { actions++; return { content: [{ type: 'text', text: 'Stable local result' }], _meta: { secret: 'Never send UI metadata to the model' } }; } };
+  const fetcher = async (url, init) => {
+    requests++; assert.equal(url, 'https://azure.example/openai/v1/responses'); assert.equal(init.headers['api-key'], 'synthetic-key'); assert.equal(init.headers.Authorization, undefined);
+    const body = JSON.parse(init.body); assert.equal(body.store, false); assert.ok(body.input[0].content.includes('Use plain language.'));
+    const last = body.input.at(-1);
+    const output = last.type === 'function_call_output' ? [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Finished.' }] }] : [
+      { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'encrypted-reasoning' },
+      { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'sample__read', arguments: '{}' }];
+    if (last.type === 'function_call_output') { assert.ok(body.input.some(i => i.encrypted_content === 'encrypted-reasoning')); assert.ok(!last.output.includes('Never send UI metadata')); }
+    const payload = { status: 'completed', output, usage: { input_tokens: 100, output_tokens: 30, output_tokens_details: { reasoning_tokens: 5 } }, service_tier: 'fast' };
+    const events = [{ type: 'response.output_text.delta', delta: last.type === 'function_call_output' ? 'Finished.' : '' }, { type: 'response.completed', response: payload }];
+    return new Response(events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  const chat = new HostChat({ store, plugins, recordings, fetcher, profiles: async () => ({ id: 'azure-test', endpoint: 'https://azure.example/openai/v1/responses', model: 'test-deployment', effort: 'none', tier: 'fast', credential: 'synthetic-key', authHeader: 'api-key' }) });
+  const input = { message: 'Read the local information', pluginIds: ['sample'], skillIds: ['sample/writing'], uiContext: { sample: { revision: 'abc' } } };
+  const events = []; const recorded = await chat.send({ ...input, chatId: 'recorded-chat', mode: 'auto' }, e => events.push(e));
+  assert.equal(requests, 2); assert.equal(actions, 1); assert.equal(recorded.messages.at(-1).query.inputTokens, 200); assert.equal(recorded.messages.at(-1).query.reasoningTokens, 10);
+  assert.ok(events.some(e => e.type === 'estimate' && e.estimatedInputTokens > 0)); assert.ok(events.some(e => e.type === 'delta' && e.text === 'Finished.'));
+  const replay = await chat.send({ ...input, chatId: 'replayed-chat', mode: 'replay' });
+  assert.equal(requests, 2, 'Replay makes zero provider requests'); assert.equal(actions, 2, 'Recorded model decisions still execute local tools'); assert.equal(replay.messages.at(-1).query.source, 'replay');
+  await assert.rejects(chat.send({ ...input, message: 'A different prompt', chatId: 'missing-chat', mode: 'replay' }), /No AI recording matches/);
+  assert.equal(requests, 2);
+  await chat.send({ ...input, chatId: 'live-chat', mode: 'live' }); assert.equal(requests, 4, 'Live bypasses matching recordings');
+});
+
+test('completed tools survive a later API failure and are included when continuing', async () => {
+  const store = new MemoryKV(); let attempt = 0, calls = 0;
+  const plugins = { plugins: new Map([['sample', { skills: [] }]]), tools: async () => ({ tools: [], mapping: { sample__edit: { id: 'sample', name: 'edit' } } }), call: async () => { calls++; return { content: [{ type: 'text', text: 'Saved.' }] }; } };
+  const chat = new HostChat({ store, plugins, profiles: async () => ({ endpoint: 'https://example.invalid/responses', credential: 'test', model: 'test' }), fetcher: async (_url, init) => {
+    attempt++;
+    if (attempt === 2) return new Response('', { status: 503 });
+    if (attempt === 3) { const body = JSON.parse(init.body); assert.ok(body.input.some(i => i.type === 'function_call_output' && i.output.includes('Saved.'))); assert.ok(body.input.some(i => i.role === 'system' && i.content.includes('already'))); }
+    return Response.json({ status: 'completed', output: attempt === 1 ? [{ type: 'function_call', name: 'sample__edit', call_id: 'edit-1', arguments: '{}' }] : [{ type: 'message', content: [{ type: 'output_text', text: 'The earlier edit is saved.' }] }] });
+  } });
+  const input = { chatId: 'failure-chat', pluginIds: ['sample'], message: 'Make an edit', mode: 'live' };
+  await assert.rejects(chat.send(input), /HTTP 503/); assert.equal(calls, 1); assert.ok(await store.get('host/pending/failure-chat'));
+  await chat.send({ ...input, message: 'What happened?' }); assert.equal(calls, 1); assert.equal(await store.get('host/pending/failure-chat'), undefined);
+});

@@ -1,0 +1,26 @@
+{
+  "name": "pannrum",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A local Windows MCP Apps host with Canvas Workshop.",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "node scripts/build-host.mjs",
+    "start": "npm run build && node src-tauri/resources/host.cjs",
+    "test": "node --test tests/host/*.test.mjs",
+    "desktop:build": "cmd /c scripts\\build-desktop-windows.cmd"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "2.0.0",
+    "@modelcontextprotocol/sdk": "1.30.0",
+    "react": "18.2.0",
+    "react-dom": "18.2.0",
+    "zod": "4.6.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.1",
+    "esbuild": "0.25.12",
+    "playwright-core": "1.57.0"
+  }
+}
