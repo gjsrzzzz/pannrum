@@ -13,6 +13,15 @@ npm run desktop:build
 
 Open `desktop-dist/Pannrum/Pannrum.exe` and select **Canvas Workshop** in the sidebar. Keep its `runtime` folder beside the executable. The build also creates an NSIS installer and the `canvas-workshop.mcpb` example bundle. Run `npm start` to open the local host in a browser using the printed launch URL.
 
+## Launch from an IDE
+
+Open the standalone `pannrum` folder and run `npm ci` once.
+
+- **Rider or IntelliJ IDEA** — Enable the Node.js plugin, select your local x64 Node.js runtime as the project runtime, then run the shared **Pannrum** configuration.
+- **VS Code** — Open **Run and Debug**, select **Pannrum**, and press **F5**. The configuration uses the built-in Node.js debugger and the Node.js runtime on your PATH.
+
+Both configurations use the same launcher as `npm run desktop:launch`. It builds the portable app if needed and refreshes the host and Canvas Workshop bundle on later launches. Select **Canvas Workshop** in Pannrum's sidebar. After changing Rust or Tauri files, rebuild the executable with `npm run desktop:build -- --no-bundle`.
+
 ## Canvas Workshop
 
 - Start with an editable example, create a blank canvas, open an existing `.canvaswork` project, or drop a photo onto the canvas.

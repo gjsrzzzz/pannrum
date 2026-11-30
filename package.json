@@ -9,7 +9,8 @@
     "build": "node scripts/build-host.mjs",
     "start": "npm run build && node src-tauri/resources/host.cjs",
     "test": "node --test tests/host/*.test.mjs",
-    "desktop:build": "cmd /c scripts\\build-desktop-windows.cmd"
+    "desktop:build": "cmd /c scripts\\build-desktop-windows.cmd",
+    "desktop:launch": "node scripts/launch-desktop.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "2.0.0",

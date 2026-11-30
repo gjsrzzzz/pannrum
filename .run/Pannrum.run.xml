@@ -1,0 +1,7 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Pannrum" type="NodeJSConfigurationType"
+      path-to-js-file="$PROJECT_DIR$/scripts/launch-desktop.mjs" working-dir="$PROJECT_DIR$">
+    <node-interpreter value="project" />
+    <method v="2" />
+  </configuration>
+</component>
