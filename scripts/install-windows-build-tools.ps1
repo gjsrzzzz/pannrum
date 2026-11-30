@@ -8,7 +8,7 @@ if (-not $pannrumWinget) {
 }
 
 $pannrumWorkload = '--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended'
-& $pannrumWinget.Source install --exact --id Microsoft.VisualStudio.2022.BuildTools --override $pannrumWorkload
+& $pannrumWinget.Source install --exact --id Microsoft.VisualStudio.BuildTools --override $pannrumWorkload
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host 'Rerun the Pannrum launcher when Visual Studio Build Tools setup finishes.'
