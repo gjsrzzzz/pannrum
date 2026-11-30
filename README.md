@@ -12,6 +12,12 @@ Run this from the repository root in an administrator PowerShell. The script che
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-windows-build-tools.ps1
 ```
 
+If Rustup is missing, install it with `winget install --exact --id Rustlang.Rustup` and restart your IDE or terminal. Make sure the x64 Rust toolchain is installed before building.
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-msvc
+```
+
 Then run these commands from the repository root.
 
 ```powershell
