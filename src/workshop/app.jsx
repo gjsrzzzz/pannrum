@@ -428,6 +428,7 @@ function Workshop() {
   function beginDialog(name) { setError(''); setDialog(name); }
   function openExample(item) {
     replace(item.create(), item.id);
+    setPanel('Layers');
     setStatus('Opened ' + item.name + '.');
   }
   function fitContent(onlySelection) {

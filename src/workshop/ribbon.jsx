@@ -10,15 +10,64 @@ const artwork = {
   retouch: ['M4 4h16v16H4zM4 17l5-6 4 4 3-3 4 5', 'M15 5v5m-2.5-2.5h5'],
   effects: ['M3 10l8-6 8 6-8 6zM4 15l7 5 7-5', 'M20 2v6m-3-3h6'],
   web: ['M3 5h18v14H3zM3 9h18', 'M9 16l3-4 3 4m-3-4v5'],
-  output: ['M12 3v11m-4-4 4 4 4-4M5 14v6h14v-6', 'M8 17h8']
+  output: ['M12 3v11m-4-4 4 4 4-4M5 14v6h14v-6', 'M8 17h8'],
+  file: ['M6 3h8l4 4v14H6zM14 3v5h4', 'M9 13h6m-6 4h6'],
+  open: ['M3 7h7l2 2h9l-3 11H3z', 'M7 7V4h10v4'],
+  close: ['M5 5h14v14H5z', 'M8 8l8 8m0-8-8 8'],
+  save: ['M4 4h14l2 3v13H4zM8 4v6h8V4', 'M8 17h8'],
+  edit: ['M4 16 15 5l4 4L8 20H4z', 'M13 7l4 4'],
+  bend: ['M4 17c3-12 13-12 16 0', 'M9 9l-1 4m4-6v4m3-2 1 4'],
+  depth: ['m12 3 8 5v9l-8 4-8-4V8zm-8 5 8 5 8-5m-8 5v8', 'M12 3v5'],
+  cut: ['M4 5h16v14H4zM7 9l10 7m0-7L7 16', 'M9 12h6'],
+  erase: ['m3 14 9-10 8 7-8 9H9z', 'm7 10 8 7m-3 3h9'],
+  resize: ['M4 4h16v16H4zM7 17 17 7', 'M11 7h6v6M7 11v6h6'],
+  rotate: ['M5 8a8 8 0 1 1-1 7', 'M4 4v5h5'],
+  flip: ['M3 17l6-10v10zm18 0-6-10v10z', 'M12 4v16'],
+  gallery: ['M3 7h7v13H3zM14 4h7v7h-7zm0 10h7v6h-7z', 'M16 6h3'],
+  shape: ['M3 18l6-12 6 12zM14 8a3 3 0 1 1 6 0 3 3 0 0 1-6 0', 'M17 15h4v4h-4z'],
+  curve: ['M4 17c8 0 8-10 16-10', 'M3 15h3v3H3zm15-9h3v3h-3z'],
+  brush: ['M9 14 18 4l2 2-9 10M9 14c-4-1-4 5-6 6 4 0 9-1 8-4', 'M15 7l2 2'],
+  stamps: ['M8 4h8l2 7H6zm-2 9h12v4H6z', 'M4 20h16'],
+  palette: ['M12 4c7 0 9 6 6 9-1 2-5 1-5 3 0 5-9 2-9-4 0-4 4-8 8-8z', 'M8 9h.1M12 7h.1M16 9h.1M7 13h.1'],
+  gradient: ['M3 5h18v14H3zM8 6v12m4-12v12m4-12v12', 'M19 7v10'],
+  texture: ['M4 4h16v16H4zM5 9h14M5 14h14', 'M8 5v14m7-14v14'],
+  outline: ['M4 4h16v16H4zm4 4h8v8H8z', 'M8 4h8'],
+  feather: ['M5 17c4-8 10-13 15-13 0 6-2 11-8 12z', 'M4 20l10-10'],
+  brightness: ['M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM12 2v2m0 16v2M2 12h2m16 0h2', 'M5 5l2 2m10 10 2 2m0-14-2 2M7 17l-2 2'],
+  tint: ['M12 3c2 4 6 7 6 11a6 6 0 0 1-12 0c0-4 4-7 6-11z', 'M9 15c0 2 1 3 3 3'],
+  blur: ['M5 6h14M4 10h16M4 14h16M5 18h14', 'M8 10h8m-6 4h4'],
+  eye: ['M3 12c5-8 13-8 18 0-5 8-13 8-18 0z', 'M12 9v6m-3-3h6'],
+  dust: ['M5 5h.1M12 7h.1M18 5h.1M5 16h.1M11 19h.1M18 17h.1', 'M12 9v6m-3-3h6'],
+  scratch: ['M5 5h14v14H5z', 'm7 16 4-7 2 5 4-6'],
+  clone: ['M4 4h11v11H4zM9 9h11v11H9z', 'M14 12v5m-2-2.5h4'],
+  smudge: ['M4 9c4-8 9 9 16 2M4 14c4-8 9 9 16 2', 'M8 18h5'],
+  opacity: ['M4 4h11v11H4zM9 9h11v11H9z', 'M12 12h5m-5 3h5'],
+  shadow: ['M4 4h12v12H4z', 'M8 20h12V8'],
+  link: ['m8 16-2 2-3-3 5-5 3 3m2-2-1-1 5-5 3 3-4 4', 'm8 16 8-8'],
+  motion: ['M5 4h14v16H5zM9 8l7 4-7 4z', 'M3 8v8m18-8v8'],
+  print: ['M7 4h10v5M4 9h16v8h-3m-10 0H4zm3 5h10v7H7z', 'M16 11h2'],
+  batch: ['M5 6h12v13H5zm3-3h12v13', 'm8 13 3 3 4-5'],
+  pointer: ['M5 3l14 9-7 1-2 7z', 'M4 21h4'],
+  window: ['M3 4h18v16H3zM3 8h18', 'M12 9v10'],
+  help: ['M4 4h16v16H4zM9 9c0-3 6-3 6 0 0 2-3 2-3 4', 'M12 16h.1'],
+  info: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z', 'M12 8h.1m0 3v5'],
+  settings: ['M4 6h16M4 12h16M4 18h16', 'M8 4v4m7 2v4m-5 2v4'],
+  search: ['M10 4a6 6 0 1 0 0 12 6 6 0 0 0 0-12zm5 11 5 5', 'M8 10h4']
 };
 
-function RibbonIcon({ name }) {
-  const [outline, accent] = artwork[name];
+export function RibbonIcon({ name }) {
+  const [outline, accent] = artwork[name] || artwork.settings;
   return <svg className="ribbon-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
     <path d={outline} />
     <path className="ribbon-icon-accent" d={accent} />
   </svg>;
+}
+export function CommandButton({ command, onRun }) {
+  const { label, icon, preview, run, unavailable } = command;
+  return <button className="command-row" type="button" disabled={Boolean(unavailable)}
+    title={unavailable || label} onClick={() => { onRun?.(); run(); }}>
+    {preview ? <img alt="" src={preview} /> : <RibbonIcon name={icon} />}<span>{label}</span>
+  </button>;
 }
 
 export function Ribbon({ groups, disabled }) {
@@ -74,8 +123,8 @@ export function Ribbon({ groups, disabled }) {
       </button>)}
     </div>
     {group && <div ref={popup} id={id} className="menu-popup ribbon-popup" role="group" aria-label={group.label + ' commands'}>
-      {group.actions.map(({ label, run, unavailable }) => <button key={label} type="button" disabled={Boolean(unavailable)}
-        title={unavailable || undefined} onClick={() => { trigger.current?.focus(); setActive(null); run(); }}>{label}</button>)}
+      {group.actions.map(command => <CommandButton key={command.label} command={command}
+        onRun={() => { trigger.current?.focus(); setActive(null); }} />)}
     </div>}
   </div>;
 }
