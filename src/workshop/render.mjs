@@ -6,6 +6,10 @@ const polygons = {
   [Kind.Triangle]: points([[.5, 0], [1, 1], [0, 1]]),
   [Kind.Diamond]: points([[.5, 0], [1, .5], [.5, 1], [0, .5]]),
   [Kind.Banner]: points([[0, 0], [1, 0], [.91, .5], [1, 1], [0, 1], [.09, .5]]),
+  [Kind.Hexagon]: points([[.24, 0], [.76, 0], [1, .5], [.76, 1], [.24, 1], [0, .5]]),
+  [Kind.Chevron]: points([[0, 0], [.72, 0], [1, .5], [.72, 1], [0, 1], [.28, .5]]),
+  [Kind.Trapezoid]: points([[.23, 0], [.77, 0], [1, 1], [0, 1]]),
+  [Kind.Pentagon]: points([[.5, 0], [1, .38], [.81, 1], [.19, 1], [0, .38]]),
   [Kind.Arrow]: points([[0, .32], [.57, .32], [.57, 0], [1, .5], [.57, 1], [.57, .68], [0, .68]]),
   [Kind.Star]: Array.from({ length: 10 }, (_, index) => {
     const angle = (index * 36 - 90) * Math.PI / 180, radius = index % 2 ? .21 : .5;
@@ -158,12 +162,23 @@ function paintLayer(ctx, layer, images) {
 
 function paintContent(ctx, layer, images, image) {
   const { Width: w, Height: h, Appearance: style, Kind: kind, Photo, Typography } = layer;
+  const outline = cssColor(style.OutlineColor);
+  const edge = texture(ctx, style.EdgePattern, outline, style.EdgePattern === 'picture' ? .18 : 1, 0, 0, 0,
+    style.EdgePattern === 'picture' ? images.get('stock:Coast') : null) || outline;
+  ctx.strokeStyle = edge;
+  ctx.lineWidth = style.OutlineWidth || 1;
+  ctx.lineJoin = ctx.lineCap = 'round';
+  if (style.Edge === 'dash') ctx.setLineDash([ctx.lineWidth * 4, ctx.lineWidth * 2]);
+  if (style.Edge === 'dot') ctx.setLineDash([ctx.lineWidth * .2, ctx.lineWidth * 2.5]);
   if (kind === Kind.Image) {
     if (image) {
+      ctx.save();
       if (Photo.Cutout) ctx.clip(geometry(layer));
       ctx.translate(Photo.FlipHorizontal ? w : 0, Photo.FlipVertical ? h : 0);
       ctx.scale(Photo.FlipHorizontal ? -1 : 1, Photo.FlipVertical ? -1 : 1);
       ctx.drawImage(adjustImage(layer, image), 0, 0, w, h);
+      ctx.restore();
+      if (style.OutlineWidth) ctx.stroke(geometry(layer));
     }
     return;
   }
@@ -171,19 +186,21 @@ function paintContent(ctx, layer, images, image) {
   if (style.GradientColor) {
     const angle = style.GradientAngle * Math.PI / 180;
     const dx = Math.cos(angle) * w / 2, dy = Math.sin(angle) * h / 2;
-    const gradient = ctx.createLinearGradient(w / 2 - dx, h / 2 - dy, w / 2 + dx, h / 2 + dy);
+    const gradient = style.GradientStyle === 'radial' ? ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 2) :
+      ctx.createLinearGradient(w / 2 - dx, h / 2 - dy, w / 2 + dx, h / 2 + dy);
     gradient.addColorStop(0, fill);
+    if (style.GradientStyle === 'bands' && style.GradientMiddle) {
+      gradient.addColorStop(1 / 3, fill);
+      gradient.addColorStop(1 / 3, cssColor(style.GradientMiddle));
+      gradient.addColorStop(2 / 3, cssColor(style.GradientMiddle));
+      gradient.addColorStop(2 / 3, cssColor(style.GradientColor));
+    } else if (style.GradientMiddle) gradient.addColorStop(.5, cssColor(style.GradientMiddle));
     gradient.addColorStop(1, cssColor(style.GradientColor));
     fill = gradient;
   }
   fill = texture(ctx, style.Pattern, cssColor(layer.Color), style.PatternScale, style.GradientAngle,
-    style.PatternX, style.PatternY, images.get('svg:' + style.PatternImage)) || fill;
+    style.PatternX, style.PatternY, images.get(style.PatternImage ? 'svg:' + style.PatternImage : style.PatternPng)) || fill;
   ctx.fillStyle = fill;
-  ctx.strokeStyle = cssColor(style.OutlineColor);
-  ctx.lineWidth = style.OutlineWidth || 1;
-  ctx.lineJoin = ctx.lineCap = 'round';
-  if (style.Edge === 'dash') ctx.setLineDash([ctx.lineWidth * 4, ctx.lineWidth * 2]);
-  if (style.Edge === 'dot') ctx.setLineDash([ctx.lineWidth * .2, ctx.lineWidth * 2.5]);
   if (kind === Kind.Text) {
     ctx.clip(geometry(layer));
     ctx.font = (Typography.Italic ? 'italic ' : '') + (Typography.Bold ? 'bold ' : '') + layer.FontSize + 'px ' + JSON.stringify(Typography.Font) + ', sans-serif';
@@ -218,6 +235,10 @@ function paintContent(ctx, layer, images, image) {
   } else {
     const path = geometry(layer);
     if (kind === Kind.Stroke && layer.Path.length > 1 && !layer.Brush.Closed) {
+      if (style.OutlineWidth) {
+        ctx.lineWidth = layer.BrushWidth + style.OutlineWidth * 2;
+        ctx.stroke(path);
+      }
       ctx.strokeStyle = fill;
       ctx.lineWidth = layer.BrushWidth;
       if (layer.Brush.Style === 'chalk') ctx.setLineDash([1, layer.BrushWidth / 3]);
@@ -226,7 +247,7 @@ function paintContent(ctx, layer, images, image) {
       if (layer.Brush.Style === 'stamp' || layer.Brush.Style === 'ribbon') {
         const points = layer.Path;
         const size = layer.BrushWidth;
-        const stamp = images.get('stock:Compass');
+        const stamp = images.get('stock:' + layer.Brush.Source);
         let distance = 0;
         for (let index = 1; index < points.length; index++) {
           const a = points[index - 1], b = points[index];
@@ -342,6 +363,13 @@ export function paint(ctx, project, images, options = {}) {
     for (const y of project.Guides.Y) { ctx.moveTo(-origin.X, y); ctx.lineTo(ctx.canvas.width / scale - origin.X, y); }
     ctx.stroke();
   }
+  if (options.backgroundHandle) {
+    const size = 8 / scale;
+    ctx.fillStyle = '#FBDB72';
+    ctx.fillRect(project.Width - size / 2, project.Height - size / 2, size, size);
+    ctx.strokeStyle = '#1B292B'; ctx.lineWidth = 1 / scale;
+    ctx.strokeRect(project.Width - size / 2, project.Height - size / 2, size, size);
+  }
   ctx.restore();
   if (trace?.length) {
     ctx.save();
@@ -383,13 +411,17 @@ export function paint(ctx, project, images, options = {}) {
 export async function loadImages(layers, backdrop) {
   const bytes = [...new Set([
     ...layers.filter(layer => layer.Kind === Kind.Image).map(imageKey),
-    ...layers.filter(layer => layer.Appearance.PatternImage).map(layer => 'svg:' + layer.Appearance.PatternImage),
+    ...layers.flatMap(({ Appearance: style }) => style.PatternImage ? ['svg:' + style.PatternImage] : style.PatternPng ? [style.PatternPng] : []),
     ...(backdrop?.Image ? ['svg:' + backdrop.Image] : [])
   ])];
-  if (layers.some(layer => ['stamp', 'ribbon'].includes(layer.Brush.Style))) {
+  const sources = new Set(layers.flatMap(layer => [
+    ...(['stamp', 'ribbon'].includes(layer.Brush.Style) ? [layer.Brush.Source] : []),
+    ...(layer.Appearance.EdgePattern === 'picture' ? ['Coast'] : [])
+  ]));
+  if (sources.size) {
     const { stock, svgBytes } = await import('./examples.mjs');
     return new Map([...await Promise.all(bytes.map(async value => [value, await imageFor(value)])),
-      ['stock:Compass', await imageFor('svg:' + svgBytes(stock.Compass))]]);
+      ...await Promise.all([...sources].map(async name => ['stock:' + name, await imageFor('svg:' + svgBytes(stock[name]))]))]);
   }
   return new Map(await Promise.all(bytes.map(async value => [value, await imageFor(value)])));
 }

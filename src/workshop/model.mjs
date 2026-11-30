@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const Kind = { Rectangle: 0, Ellipse: 1, Text: 2, Image: 3, Triangle: 4, Star: 5, Arrow: 6, Stroke: 7,
-  Diamond: 8, Callout: 9, Banner: 10 };
+  Diamond: 8, Callout: 9, Banner: 10, Hexagon: 11, Chevron: 12, Trapezoid: 13, Pentagon: 14 };
 export const kindNames = Object.keys(Kind);
 export const maxSide = 8192;
 export const maxPixels = 24_000_000;
@@ -25,13 +25,16 @@ const masks = z.object({
 });
 const appearance = z.object({
   GradientColor: color.nullable().default(null), GradientAngle: number(-360, 360).default(90),
+  GradientMiddle: color.nullable().default(null), GradientStyle: z.enum(['linear','radial','bands']).default('linear'),
   OutlineColor: color.default('#162329'), OutlineWidth: number(0, 200).default(0),
   ShadowColor: color.default('#66000000'), ShadowX: number(-1000, 1000).default(0), ShadowY: number(-1000, 1000).default(0),
   ShadowBlur: number(0, 100).default(0), Fade: number(0, 1).default(0), Feather: number(0, 1).default(0),
   Edge: z.enum(['solid','dash','dot','double','triple']).default('solid'),
+  EdgePattern: z.enum(['none','paper','linen','waves','dots','picture']).default('none'),
   Pattern: z.enum(['none','paper','linen','waves','dots','image']).default('none'),
   PatternScale: number(.1, 12).default(1), PatternX: number(-1000, 1000).default(0),
-  PatternY: number(-1000, 1000).default(0), PatternImage: vector
+  PatternY: number(-1000, 1000).default(0), PatternImage: vector,
+  PatternPng: z.string().max(Math.ceil(maxImage / 3) * 4).regex(/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/).nullable().default(null)
 });
 const typography = z.object({
   Font: z.string().trim().min(1).max(150).default('Segoe UI'), Bold: z.boolean().default(false),
@@ -53,6 +56,7 @@ const photo = z.object({
 const transform = z.object({ Shear: number(-65, 65).default(0), FlipX: z.boolean().default(false),
   FlipY: z.boolean().default(false), Adjust: number(.05, .95).default(.5) });
 const brush = z.object({ Style: z.enum(['plain','chalk','marker','stamp','ribbon','theme']).default('plain'),
+  Source: z.enum(['Compass','Coast','Sprig']).default('Compass'),
   Curve: z.boolean().default(false), Closed: z.boolean().default(false),
   Start: z.boolean().default(false), End: z.boolean().default(false) });
 const web = z.object({ Link: z.string().max(2048).default(''), Rollover: z.enum(['none','lift','dim','brighten']).default('none'),

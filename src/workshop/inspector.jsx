@@ -53,7 +53,7 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
         const key = second ?? first, previous = group[key];
         if (typeof previous === 'number' && String(value).trim() === '') throw Error('Enter a value for ' + key + '.');
         group[key] = typeof previous === 'number' ? Number(value) / (scaled[id] ?? 1)
-          : key === 'GradientColor' || key === 'Colorize' ? (value.trim() || null) : value;
+          : ['GradientColor', 'GradientMiddle', 'Colorize'].includes(key) ? (value.trim() || null) : value;
       }
       apply(parseLayer(next));
       setError('');
@@ -63,7 +63,7 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
   return <form className="inspector" onSubmit={event => event.preventDefault()}
     onKeyDown={event => submitOnEnter(event, submit)}>
     {field('Name', 'Name', { maxLength: 150 })}
-    <div className="field-grid">
+    <div className="field-grid" data-section="opacity">
       {number('Left', 'X', -32768, 32768)}
       {number('Top', 'Y', -32768, 32768)}
       {number('Width', 'Width', 1, maxSide)}
@@ -102,6 +102,8 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
     </>}
     {!image && <details data-section="appearance"><summary>Gradient and outline</summary>
       {color('Second colour (hex)', 'GradientColor', 'Appearance', 'None')}
+      {color('Middle colour (hex)', 'GradientMiddle', 'Appearance', 'None')}
+      {choice('Gradient style', 'GradientStyle', 'Appearance', ['linear','radial','bands'])}
       {number('Gradient angle (°)', 'GradientAngle', -360, 360, 'Appearance')}
       {choice('Fill pattern', 'Pattern', 'Appearance', ['none','paper','linen','waves','dots','image'])}
       {number('Pattern scale', 'PatternScale', .1, 12, 'Appearance')}

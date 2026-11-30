@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App as McpApp } from '@modelcontextprotocol/ext-apps';
 import { Inspector, Property, submitOnEnter } from './inspector.jsx';
-import { blank, clamp, inversePoint, Kind, kindNames, makeLayer, maxLayers, maxPoints, maxSide, normalizePoint,
+import { blank, clamp, inversePoint, Kind, kindNames, makeLayer, maxLayers, maxPixels, maxPoints, maxSide, normalizePoint,
   parseLayer, parseProject, resize, stroke } from './model.mjs';
 import { hit, loadImages, paint } from './render.mjs';
 import { download, photoTypes, projectBlob, readPhoto, readProject, renderImage } from './files.mjs';
@@ -11,13 +11,20 @@ import { arrangeLayers, bounds, fitPicture, guidesFrom, localToWorld, measure, p
 import { dataUrl, printPage, webPage } from './output.mjs';
 import { CanvasOptions, Choice, ColorPalette, Dialog, EditorMenu, EffectControls, MaskControls, OutputPreview, useDialogFocus } from './panels.jsx';
 import { LayerThumbnail, PictureThumbnail } from './thumbnail.jsx';
-import { Ribbon } from './ribbon.jsx';
+import { CommandButton, Ribbon, RibbonIcon, ToolbarButton } from './ribbon.jsx';
+import { applyPreset, applyScheme, presets } from './presets.mjs';
+import { ExampleCatalog, OpenPictures, PresetCatalog, StockCatalog, VisualBrowser } from './catalog.jsx';
 import { followEdges } from './pixels.mjs';
 
 const app = new McpApp({ name: 'Canvas Workshop', version: '0.1.0' }, { availableDisplayModes: ['inline', 'fullscreen'] },
   { autoResize: false });
 const cardRevision = document.documentElement.dataset.cardRevision;
-const kinds = [Kind.Rectangle, Kind.Ellipse, Kind.Triangle, Kind.Star, Kind.Arrow, Kind.Diamond, Kind.Callout, Kind.Banner];
+const kinds = [Kind.Rectangle, Kind.Ellipse, Kind.Triangle, Kind.Star, Kind.Arrow, Kind.Diamond, Kind.Callout, Kind.Banner,
+  Kind.Hexagon, Kind.Chevron, Kind.Trapezoid, Kind.Pentagon];
+const canvasToolIcons = { Move: 'pointer', Region: 'region', Pan: 'pan', Brush: 'brush', Line: 'line',
+  Curve: 'curve', Freeform: 'freeform', Arrow: 'arrow', Rectangle: 'rectangle', Ellipse: 'ellipse', Nodes: 'nodes' };
+const dragShapes = Object.fromEntries(kinds.filter(kind => kind !== Kind.Arrow).map(kind => [kindNames[kind], kind]));
+const drawingTools = ['Move', 'Region', 'Pan', 'Brush', 'Line', 'Curve', 'Freeform', 'Arrow', 'Rectangle', 'Ellipse'];
 const freshHistory = project => ({ current: { project: parseProject(project), selected: -1, selection: [] }, before: [], after: [] });
 const makeDocument = (id, project, name) => {
   const history = freshHistory(project);
@@ -41,16 +48,18 @@ function Ruler({ pixels, css, origin, units, dpi, vertical }) {
 }
 const initialDefaults = { Units: 'px', Resolution: 96, Width: 1200, Height: 800, Background: '#FFFFFF',
   HighContrast: false, ShowTools: true, Quality: .92 };
+const embeddedImage = /^data:(image\/(?:png|jpeg|gif|webp|svg\+xml))(?:;charset=[\w-]+)?(;base64)?,([\s\S]*)$/i;
 
-function FileDialog({ mode, project, filename, close, apply, busy, hasSelection, defaultQuality }) {
+function FileDialog({ mode, project, filename, close, apply, busy, hasSelection, defaultQuality, preset }) {
   const focus = useDialogFocus();
-  const [width, setWidth] = useState(project.Width);
-  const [height, setHeight] = useState(project.Height);
+  const initialScale = preset?.format === 'gif' ? Math.min(1, 640 / Math.max(project.Width, project.Height)) : 1;
+  const [width, setWidth] = useState(Math.max(1, Math.round(project.Width * initialScale)));
+  const [height, setHeight] = useState(Math.max(1, Math.round(project.Height * initialScale)));
   const [left, setLeft] = useState(0);
   const [top, setTop] = useState(0);
   const [background, setBackground] = useState(project.Background);
   const [name, setName] = useState(filename);
-  const [extension, setExtension] = useState('png');
+  const [extension, setExtension] = useState(preset?.format ?? 'png');
   const [units, setUnits] = useState(project.Units);
   const [dpi, setDpi] = useState(project.Resolution);
   const [lock, setLock] = useState(false);
@@ -60,7 +69,7 @@ function FileDialog({ mode, project, filename, close, apply, busy, hasSelection,
   const [duration, setDuration] = useState(2);
   const [fps, setFps] = useState(8);
   const [plays, setPlays] = useState(0);
-  const [selection, setSelection] = useState(false);
+  const [selection, setSelection] = useState(preset?.selection ?? false);
   const exporting = mode === 'Export image';
   const sizes = mode === 'New canvas' || mode === 'Canvas size and crop';
   const crop = mode === 'Canvas size and crop';
@@ -154,9 +163,22 @@ function Workshop() {
   const [mode, setMode] = useState('inline');
   const [canFullscreen, setCanFullscreen] = useState(false);
   const [tool, setTool] = useState('Move');
-  const [pen, setPen] = useState({ color: '#26726D', width: 8, style: 'plain', opacity: 1 });
+  const [pen, setPen] = useState({ color: '#26726D', width: 8, style: 'plain', opacity: 1, source: 'Compass' });
   const [panel, setPanel] = useState('Layers');
   const [panelRequest, setPanelRequest] = useState(null);
+  const [catalog, setCatalog] = useState(null);
+  const [exportPreset, setExportPreset] = useState(null);
+  const [recent, setRecent] = useState([]);
+  const [sourceUrl, setSourceUrl] = useState('');
+  const [pageImages, setPageImages] = useState([]);
+  const [contextHelp, setContextHelp] = useState(false);
+  const [helpText, setHelpText] = useState('');
+  const [backgroundHandles, setBackgroundHandles] = useState(false);
+  const [navigator, setNavigator] = useState(false);
+  const [visibleTools, setVisibleTools] = useState({ ribbon: true, standard: true, drawing: true, formatting: false, history: true, zoom: true });
+  const [solidPalette, setSolidPalette] = useState(false);
+  const copiedFormat = useRef(null);
+  const fillInput = useRef(null), captureInput = useRef(null);
   const [zoom, setZoom] = useState(null);
   const [viewport, setViewport] = useState({ width: 560, height: 388 });
   const [images, setImages] = useState(new Map());
@@ -367,6 +389,7 @@ function Workshop() {
           setDocuments(items => items.map(item => item.id === open.id ? makeDocument(item.id, next, name) : item));
           activate(open.id);
         } else replace(await readProject(file), name);
+        setRecent(items => [file, ...items.filter(item => item.name !== file.name)].slice(0, 8));
         setStatus(/\.mix$/i.test(file.name) ? 'Imported the saved MIX thumbnail as one image layer.' : 'Opened ' + file.name + '.');
       }
     });
@@ -387,6 +410,14 @@ function Workshop() {
       await blob.text() : await dataUrl(blob) });
     setDialog('Copy output');
     return false;
+  }
+  async function saveProject(name) {
+    const basename = name.replace(/\.canvaswork$/i, '');
+    if (!basename || /[<>:"/\\|?*\u0000-\u001f]/.test(basename)) throw Error('Enter a valid file name.');
+    if (!await deliver(projectBlob(project), basename + '.canvaswork')) return false;
+    updateActive(item => ({ ...item, name: basename, saved: project }));
+    setStatus('Prepared ' + basename + '.canvaswork for download.');
+    return true;
   }
   function applyDialog(values) {
     return run(async () => {
@@ -414,18 +445,91 @@ function Workshop() {
           if (!await deliver(blob, name + '.' + extension)) return;
           setStatus('Prepared ' + name + '.' + extension + ' for download.');
         } else {
-          const basename = name.replace(/\.canvaswork$/i, '');
-          if (!basename) throw Error('Enter a file name.');
-          if (!await deliver(projectBlob(project), basename + '.canvaswork')) return;
-          updateActive(item => ({ ...item, name: basename, saved: project }));
-          setStatus('Prepared ' + basename + '.canvaswork for download.');
+          if (!await saveProject(name)) return;
           if (dialog === 'Save and close') { closeDocument(); return; }
         }
       }
       setDialog('');
     });
   }
-  function beginDialog(name) { setError(''); setDialog(name); }
+  function beginDialog(name) { setError(''); setExportPreset(null); setDialog(name); }
+  function openExport(format = 'png', selection = false) {
+    beginDialog('Export image');
+    setExportPreset({ format, selection });
+  }
+  function showCatalog(type, title, kind, categories) {
+    setCatalog({ type, title, kind, categories });
+    beginDialog('Catalog');
+  }
+  function selectPreset(changes) {
+    if (changes.colors) {
+      let nextColor = 0;
+      editSelection(item => item.Kind === Kind.Image ? item : parseLayer(applyScheme(item, changes.colors[nextColor++ % changes.colors.length])));
+      setStatus('Applied the scheme to the selected layers.');
+      setDialog('');
+      return;
+    }
+    if (changes.brush) {
+      setPen(value => ({ ...value, style: changes.brush, source: changes.source || value.source }));
+      setEditorTool('Brush');
+    } else if (layer) {
+      changeLayer(parseLayer(applyPreset(layer, changes)));
+    }
+    setDialog('');
+  }
+  function importEffectPreset(event) {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (!file || !layer) return;
+    run(async () => {
+      if (file.size > 20000) throw Error('Use an effect preset smaller than 20 KB.');
+      const data = JSON.parse(await file.text());
+      if (data.format !== 'canvas-workshop-effects' || !Array.isArray(data.effects)) throw Error('Choose a Canvas Workshop effects JSON file.');
+      changeLayer(parseLayer({ ...layer, Effects: data.effects }));
+      setDialog('');
+    });
+  }
+  function importPictureFill(event) {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (!file || !layer) return;
+    run(async () => {
+      const { layer: asset } = await readPhoto(file);
+      changeLayer(parseLayer({ ...layer, Appearance: { ...layer.Appearance, Pattern: 'image',
+        PatternImage: asset.ImageSvg, PatternPng: asset.ImagePng } }));
+    });
+  }
+  function discoverPageImages(event) {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (!file) return;
+    run(async () => {
+      setPageImages([]);
+      if (file.size > 50 * 1024 * 1024) throw Error('Choose a saved web page under 50 MB.');
+      const page = document.createElement('template');
+      page.innerHTML = await file.text();
+      const assets = [];
+      for (const image of page.content.querySelectorAll('img[src]')) {
+        const source = image.getAttribute('src').trim();
+        if (embeddedImage.test(source)) assets.push({ source, name: image.getAttribute('alt')?.trim() || 'Embedded image ' + (assets.length + 1) });
+        if (assets.length >= 12) break;
+      }
+      if (!assets.length) throw Error('The saved page has no embedded images. Save an image separately and open it from File.');
+      setPageImages(assets);
+    });
+  }
+  function importWebImage(source = sourceUrl, name = 'Web image') {
+    return run(async () => {
+      const match = embeddedImage.exec(source.trim());
+      if (!match) throw Error('Paste an image data URL or choose a saved page with embedded images.');
+      const [, type, encoding, content] = match;
+      if (content.length > 63 * 1024 * 1024) throw Error('Choose an image file up to 45 MB.');
+      const bytes = encoding ? Uint8Array.from(atob(content), character => character.charCodeAt(0)) : decodeURIComponent(content);
+      const file = new File([bytes], name.slice(0, 120), { type });
+      replace(await readProject(file), 'web-image');
+      setDialog(''); setStatus('Opened web image.');
+    });
+  }
   function openExample(item) {
     replace(item.create(), item.id);
     setPanel('Layers');
@@ -560,13 +664,23 @@ function Workshop() {
     return { X: layer.Photo.FlipHorizontal ? 1 - local.X : local.X, Y: layer.Photo.FlipVertical ? 1 - local.Y : local.Y };
   };
   function paintedStroke(points, name) {
-    const next = stroke(points, name === 'Line', pen.color, pen.width);
+    const next = stroke(points, ['Line','Arrow'].includes(name), pen.color, pen.width);
     return { ...next, Opacity: pen.opacity, Brush: { ...next.Brush, Style: pen.style, Curve: name === 'Curve',
-      Closed: name === 'Freeform' }, Name: ['Curve','Freeform'].includes(name) ? name : next.Name };
+      Closed: name === 'Freeform', End: name === 'Arrow' && points.length > 1, Source: pen.source },
+      Name: ['Curve','Freeform','Arrow'].includes(name) ? name : next.Name };
   }
   function down(event) {
     if (event.button !== 0 || drag.current || pending.current) return;
     const at = point(event);
+    if (tool === 'Format Painter') {
+      const index = layers.findLastIndex(item => hit(canvas.current.getContext('2d'), item, at));
+      if (index < 0) return;
+      const next = layers.map((item, i) => i === index ? parseLayer({ ...item, ...copiedFormat.current }) : item);
+      commit({ ...project, Layers: next }, index);
+      setTool('Move');
+      setStatus('Applied formatting to ' + next[index].Name + '.');
+      return;
+    }
     if (tool === 'Sample') {
       const x = Math.floor((at.X + origin.X) * canvas.current.width / layoutWidth);
       const y = Math.floor((at.Y + origin.Y) * canvas.current.height / layoutHeight);
@@ -580,6 +694,10 @@ function Workshop() {
       return;
     }
     if (tool === 'Move') {
+      if (backgroundHandles && Math.hypot(at.X - project.Width, at.Y - project.Height) < 10 / scale) {
+        drag.current = { id: event.pointerId, start: at, tool: 'Resize background' };
+        event.currentTarget.setPointerCapture(event.pointerId); return;
+      }
       const local = layer && inversePoint(layer, at);
       const resizeHandle = local && Math.hypot(local.X - layer.X - layer.Width, local.Y - layer.Y - layer.Height) < 10 / scale;
       const rotateHandle = local && Math.hypot(local.X - layer.X - layer.Width / 2, local.Y - layer.Y + 11 / scale) < 10 / scale;
@@ -613,6 +731,13 @@ function Workshop() {
     const gesture = drag.current;
     if (!gesture || gesture.id !== event.pointerId) return;
     const at = point(event);
+    if (gesture.tool === 'Resize background') {
+      const width = clamp(Math.round(project.Width + at.X - gesture.start.X), 1, maxSide);
+      const proposed = event.shiftKey ? width * project.Height / project.Width : project.Height + at.Y - gesture.start.Y;
+      const height = clamp(Math.round(proposed), 1, Math.min(maxSide, Math.floor(maxPixels / width)));
+      gesture.next = { ...project, Width: width, Height: height };
+      return { project: gesture.next, selected: -1 };
+    }
     if (gesture.tool === 'Pan') {
       stage.current.scrollTo(gesture.left + gesture.x - event.clientX, gesture.top + gesture.y - event.clientY);
       return;
@@ -650,9 +775,22 @@ function Workshop() {
       gesture.moved = dx || dy;
       return { project: { ...project, Layers: gesture.next }, selected: gesture.indices };
     }
+    if (Object.hasOwn(dragShapes, gesture.tool)) {
+      const [start] = gesture.points;
+      const finish = drawPoint(at);
+      const dx = finish.X - start.X, dy = finish.Y - start.Y;
+      const side = Math.min(Math.abs(dx), Math.abs(dy));
+      const Width = Math.min(maxSide, event.shiftKey ? side : Math.abs(dx));
+      const Height = Math.min(maxSide, event.shiftKey ? side : Math.abs(dy));
+      gesture.next = Width >= 1 && Height >= 1 ? makeLayer(dragShapes[gesture.tool], {
+        X: start.X - (dx < 0 ? Width : 0), Y: start.Y - (dy < 0 ? Height : 0), Width, Height,
+        Color: pen.color, Opacity: pen.opacity
+      }) : null;
+      return { project: gesture.next ? { ...project, Layers: [...layers, gesture.next] } : project, selected: -1 };
+    }
     const last = gesture.points.at(-1), next = drawPoint(at);
     if (Math.hypot(last.X - next.X, last.Y - next.Y) > .25) {
-      if (['Line','Region'].includes(gesture.tool) && gesture.points.length === 2 || gesture.points.length === maxPoints)
+      if (['Line','Arrow','Region'].includes(gesture.tool) && gesture.points.length === 2 || gesture.points.length === maxPoints)
         gesture.points[gesture.points.length - 1] = next;
       else gesture.points.push(next);
     }
@@ -667,7 +805,11 @@ function Workshop() {
     drag.current = null;
     setPreview(null);
     if (cancel) return;
-    if (gesture.tool === 'Move') {
+    if (gesture.tool === 'Resize background') {
+      if (gesture.next && (project.Width !== gesture.next.Width || project.Height !== gesture.next.Height)) commit(gesture.next);
+    } else if (Object.hasOwn(dragShapes, gesture.tool)) {
+      if (gesture.next) add(gesture.next);
+    } else if (gesture.tool === 'Move') {
       if (gesture.next && gesture.moved) commit({ ...project, Layers: gesture.next }, gesture.index, gesture.indices);
     } else if (['Resize','Rotate','Nodes'].includes(gesture.tool)) {
       if (gesture.next) commit({ ...project, Layers: gesture.next });
@@ -716,7 +858,8 @@ function Workshop() {
       if (path.length < 3 || area < 1) { setStatus('Draw a closed area to apply the cutout.'); return; }
       changeLayer({ ...layer, Photo: { ...layer.Photo, Cutout: 2 }, Path: path });
       setTool('Move');
-    } else if (gesture.tool !== 'Pan') add(paintedStroke(gesture.points, gesture.tool));
+    } else if (gesture.tool !== 'Pan' && (gesture.tool !== 'Arrow' || gesture.points.length > 1))
+      add(paintedStroke(gesture.points, gesture.tool));
   }
 
   useEffect(() => {
@@ -778,7 +921,7 @@ function Workshop() {
     paint(canvas.current.getContext('2d'), edited, images, {
       selected: play ? -1 : (preview?.selected ?? (tool === 'Move' || tool === 'Nodes' ? selection : -1)),
       scale: canvas.current.width / layoutWidth, scaleY: canvas.current.height / layoutHeight,
-      trace: preview?.trace, region: preview?.region, origin, nodes: tool === 'Nodes',
+      trace: preview?.trace, region: preview?.region, origin, nodes: tool === 'Nodes', backgroundHandle: backgroundHandles,
       grid: grid ? gridSize : 0, guides: showGuides, time: play ? time : undefined,
       brush: tool === 'Repair' && layer ? { pointer: cursor, radius: Math.max(1, repair.radius * Math.min(layer.Width, layer.Height)),
         source: repair.mode === 'clone' && cloneSource ? localToWorld(layer, {
@@ -788,7 +931,7 @@ function Workshop() {
     });
   }, [project, images, preview, scale, pixelRatio, selected, selection, tool, cssWidth, cssHeight,
     layoutWidth, layoutHeight, origin.X, origin.Y, grid, gridSize, showGuides, play, time, effectPreview, layer, cloneSource,
-    repair.mode, repair.radius, tool === 'Repair' ? cursor : null]);
+    repair.mode, repair.radius, backgroundHandles, tool === 'Repair' ? cursor : null]);
   useEffect(() => {
     const list = root.current.querySelector('.layer-list');
     const focused = list?.querySelector('[aria-pressed=true]');
@@ -843,19 +986,21 @@ function Workshop() {
       Mask: 'Draw the mask on the selected image.', Repair: 'Paint the affected area. For clone, click the source first.',
       Region: 'Drag a region to select layers. Hold Shift to add to the selection.' })[name] || 'Drag on the canvas to draw.');
   }
-  function showInspector(section) {
+  function showInspector(section, focusLabel, effect) {
     setPropertiesVisible(true);
     setPanel('Properties');
-    setPanelRequest({ section });
+    setPanelRequest({ section, focusLabel, effect });
   }
   useLayoutEffect(() => {
     if (!panelRequest) return;
     const properties = root.current.querySelector('.properties-panel');
-    const details = properties?.querySelector(`details[data-section="${panelRequest.section}"]`);
+    const details = properties?.querySelector(`[data-section="${panelRequest.section}"]`);
     if (details) {
-      details.open = true;
+      if (details.tagName === 'DETAILS') details.open = true;
       details.scrollIntoView({ block: 'nearest' });
-      details.querySelector('summary')?.focus({ preventScroll: true });
+      const field = panelRequest.focusLabel && [...details.querySelectorAll('label')]
+        .find(label => label.firstChild?.textContent.trim() === panelRequest.focusLabel)?.querySelector('input,select');
+      (field || details.querySelector('summary,input'))?.focus({ preventScroll: true });
     }
   }, [panelRequest]);
   const closeDialog = () => { setDialog(''); setError(''); };
@@ -864,88 +1009,234 @@ function Workshop() {
   const needsImage = layer?.Kind === Kind.Image ? '' : 'Select an image layer first.';
   const needsText = layer?.Kind === Kind.Text ? '' : 'Select a text layer first.';
   const needsFill = !layer || layer.Kind === Kind.Image ? 'Select a text, shape, or drawing layer first.' : '';
-  const command = (label, run, unavailable = '') => ({ label, run, unavailable });
-  const inspect = (label, section, unavailable = needsLayer) => command(label, () => showInspector(section), unavailable);
-  const dialogCommand = label => command(label, () => beginDialog(label));
-  const drawing = label => command('Draw ' + label.toLowerCase(), () => setEditorTool(label));
+  const layerLimit = layers.length >= maxLayers ? 'This picture has reached its layer limit.' : '';
+  const command = (label, icon, run, unavailable = '') => ({ label, icon, run, unavailable });
+  const inspect = (label, icon, section, unavailable = needsLayer, field) => command(label, icon, () => showInspector(section, field), unavailable);
+  const dialogCommand = (label, icon, dialogName = label) => command(label, icon, () => beginDialog(dialogName));
+  const drawing = (label, icon) => command('Draw ' + label.toLowerCase(), icon, () => setEditorTool(label));
+  const gallery = (title, icon, unavailable = needsLayer) => command(title, icon, () => showCatalog('preset', title, icon), unavailable);
+  const template = (title, categories) => command(title, 'templates', () => showCatalog('examples', title, null, categories));
+  const artwork = title => command(title, 'gallery', () => showCatalog('artwork', title), layerLimit);
+  const maskCommand = (label, icon, action) => command(label, icon, () => {
+    setMask(value => ({ ...value, action })); setEditorTool('Mask'); showInspector('masks', 'Mask shape');
+  }, needsImage);
+  const repairCommand = (label, icon, mode) => command(label, icon, () => {
+    setRepair(value => ({ ...value, mode })); setCloneSource(null); setEditorTool('Repair'); showInspector('repair', 'Repair brush');
+  }, needsImage);
+  const effectCommand = (label, icon, name) => command(label, icon, () => showInspector('effects', 'Effect', name), needsLayer);
+  const textCommand = command('Insert text', 'text', () => {
+    addKind(Kind.Text); showInspector('typography');
+  }, layerLimit);
+  const shapes = kinds.map(kind => command('Insert ' + kindNames[kind].toLowerCase(), 'shape', () => addKind(kind), layerLimit));
+  const artworkCommands = [artwork('Designer Clip Art'), artwork('PhotoDraw Content')];
+  const backgroundCommand = dialogCommand('Format Background', 'fill', 'Background and guides');
+  const previewCommand = command('Preview in Browser', 'web', () => previewOutput('web'));
+  const rotateCommand = (label, angle) => command(label, 'rotate', () => commit({ ...project, Layers: rotateLayers(layers, selection, angle) }), needsLayer);
+  const mirrorCommand = (label, axis) => command(label, 'flip', () => editSelection(item => ({
+    ...item, Transform: { ...item.Transform, [axis]: !item.Transform[axis] }
+  })), needsLayer);
+  const animation = command('Animated GIF', 'motion', () => openExport('gif'));
   const ribbonGroups = [
     { id: 'text', label: 'Text', actions: [
-      command('Insert text', () => { if (layers.length < maxLayers) { addKind(Kind.Text); showInspector('typography'); } },
-        layers.length >= maxLayers ? 'This picture has reached its layer limit.' : ''),
-      inspect('Format or bend text', 'typography', needsText), inspect('Text effects', 'effects', needsText)
+      textCommand, inspect('Format Text', 'edit', 'typography', needsText), inspect('Bend Text', 'bend', 'typography', needsText, 'Text bend (°)'),
+      gallery('3-D Text', 'depth', needsText), gallery('Designer Text', 'effects', needsText)
     ] },
     { id: 'crop', label: 'Crop & size', actions: [
-      dialogCommand('Canvas size and crop'), inspect('Crop, erase, or cut out', 'masks', needsImage),
-      inspect('Transform layer', 'transform'), command('Fit background to selection', () => fitContent(true), needsLayer),
-      command('Fit picture to background', () => run(() => commit(parseProject(fitPicture(project)))), needsLayer && !layers.length ? needsLayer : '')
+      maskCommand('Cut Out', 'cut', 'cutout'), maskCommand('Crop by Shape', 'crop', 'keep'), maskCommand('Erase', 'erase', 'erase'),
+      dialogCommand('Canvas size and crop', 'resize'), inspect('Rotate', 'rotate', 'opacity', needsLayer, 'Angle (°)'), inspect('Flip', 'flip', 'transform')
     ] },
-    { id: 'templates', label: 'Templates', actions: examples.map(item => command(item.name, () => openExample(item))) },
+    { id: 'templates', label: 'Templates', actions: [
+      template('Web Graphics', ['Web', 'Animation']), template('Theme Graphics', ['Business', 'Illustration']),
+      template('Business Graphics', ['Business']), template('Cards', ['Cards']), ...artworkCommands
+    ] },
     { id: 'draw', label: 'Draw & paint', actions: [
-      ...['Brush', 'Line', 'Curve', 'Freeform'].map(drawing),
-      command('Edit path nodes', () => setEditorTool('Nodes'), layer?.Kind === Kind.Stroke ? '' : 'Select a drawing layer first.'),
-      ...kinds.map(kind => command('Insert ' + kindNames[kind].toLowerCase(), () => addKind(kind),
-        layers.length >= maxLayers ? 'This picture has reached its layer limit.' : ''))
+      command('Shapes', 'shape', () => showCatalog('shapes', 'Shapes', 'shape'), layerLimit),
+      command('AutoShapes', 'gallery', () => showCatalog('shapes', 'AutoShapes', 'shape'), layerLimit),
+      command('Draw Tools', 'curve', () => showCatalog('draw', 'Draw Tools', 'curve')),
+      command('Paint Tools', 'brush', () => setEditorTool('Brush')),
+      gallery('Photo Stamps', 'stamps', ''), gallery('Artistic Brushes', 'brush', '')
     ] },
     { id: 'fill', label: 'Fill', actions: [
-      inspect('Gradient and pattern', 'appearance', needsFill), dialogCommand('Palette'), dialogCommand('Background and guides')
+      command('Solid Color', 'fill', () => { setSolidPalette(true); beginDialog('Palette'); }, needsFill), gallery('Color Scheme', 'palette', needsFill),
+      command('Picture', 'retouch', () => fillInput.current.click(), needsFill), gallery('Texture', 'texture', needsFill),
+      gallery('Theme Texture', 'templates', needsFill), gallery('Artistic Fill', 'brush', needsFill),
+      gallery('Designer Gradient', 'effects', needsFill), inspect('Two-Color Gradient', 'gradient', 'appearance', needsFill, 'Second colour (hex)')
     ] },
     { id: 'edge', label: 'Edge', actions: [
-      inspect('Outline settings', 'appearance', needsFill), inspect('Soft edge', 'soft-edge'),
-      inspect('Stroke and arrowheads', 'brush', layer?.Kind === Kind.Stroke ? '' : 'Select a drawing layer first.')
+      gallery('Plain Edge', 'outline'), gallery('Artistic Edges', 'brush'), gallery('Picture Edges', 'retouch'),
+      gallery('Theme Brushes', 'templates'), inspect('Soft Edges', 'feather', 'soft-edge'), gallery('Designer Edges', 'effects')
     ] },
     { id: 'retouch', label: 'Retouch', actions: [
-      inspect('Photo adjustments', 'photo', needsImage), inspect('Local photo repair', 'repair', needsImage),
-      command('Auto tone', autoTone, needsImage)
+      inspect('Brightness and Contrast', 'brightness', 'photo', needsImage, 'Brightness (%)'),
+      inspect('Correct Tint', 'tint', 'photo', needsImage, 'Tint'), inspect('Blur and Sharpen', 'blur', 'photo', needsImage, 'Blur / sharpen'),
+      repairCommand('Fix Red Eye', 'eye', 'red-eye'), repairCommand('Remove Dust', 'dust', 'dust'),
+      repairCommand('Remove Scratch', 'scratch', 'scratch'), repairCommand('Clone', 'clone', 'clone'),
+      repairCommand('Smudge', 'smudge', 'smudge'), repairCommand('Erase', 'erase', 'erase')
     ] },
-    { id: 'effects', label: 'Effects', actions: [inspect('Effects stack', 'effects'), inspect('Drop shadow and fade', 'shadow')] },
+    { id: 'effects', label: 'Effects', actions: [
+      inspect('Shadow', 'shadow', 'shadow'), inspect('Transparency', 'opacity', 'opacity', needsLayer, 'Opacity (%)'),
+      inspect('Fade Out', 'gradient', 'shadow', needsLayer, 'Fade out'), inspect('Color Effects', 'palette', 'photo', needsImage),
+      dialogCommand('Plug-ins', 'settings', 'Effect Presets'), gallery('Distort', 'curve'), gallery('3-D', 'depth'), gallery('Designer Effects', 'effects')
+    ] },
     { id: 'web', label: 'Web effects', actions: [
-      inspect('Links, rollover, and animation', 'web'), command('Preview web page', () => previewOutput('web')),
-      command(play ? 'Pause animation' : 'Play animation', () => setPlay(value => !value))
+      effectCommand('Glow', 'brightness', 'Glow'), gallery('Emboss and Embed', 'depth'), effectCommand('Highlight', 'effects', 'Highlight'),
+      gallery('Styles', 'gallery'), backgroundCommand, inspect('Hyperlink', 'link', 'web', needsLayer, 'Link'),
+      inspect('Rollover', 'pointer', 'web', needsLayer, 'Rollover'), animation
     ] },
     { id: 'output', label: 'Output', actions: [
-      dialogCommand('Save project'), dialogCommand('Export image'), dialogCommand('Print layout'),
-      command('Export open projects', () => batchExport(documents))
+      dialogCommand('Save for Use In', 'save'), command('Save as Web Page', 'web', () => openExport('html')),
+      dialogCommand('Batch Save', 'batch'), previewCommand, dialogCommand('Print Reprints', 'print', 'Print layout')
     ] }
   ];
+  const ribbon = Object.fromEntries(ribbonGroups.map(group => [group.id, group.actions]));
+  const openFile = command('Open file', 'open', () => openInput.current.click());
+  const save = command('Save project', 'save', () => filename === 'untitled' ? beginDialog('Save project') : run(() => saveProject(filename)));
+  const exportImageCommand = dialogCommand('Export image', 'output');
+  const visual = (label, mode) => command(label, 'gallery', () => showCatalog(mode, label), mode === 'insert' ? layerLimit : '');
+  const allPictures = mode => dialogCommand(mode, 'window');
+  const pictureSetup = dialogCommand('Picture Setup', 'settings', 'Canvas size and crop');
+  const copyFormatting = () => {
+    copiedFormat.current = { Appearance: layer.Appearance, Color: layer.Color, Effects: layer.Effects,
+      Typography: layer.Typography, FontSize: layer.FontSize };
+  };
+  const copyFormat = command('Copy Format', 'clone', () => {
+    copyFormatting();
+    setStatus('Copied layer formatting.');
+  }, needsLayer);
+  const formatPainter = command('Format Painter', 'brush', () => {
+    copyFormatting();
+    setEditorTool('Format Painter');
+    setStatus('Click the layer that should receive the formatting.');
+  }, needsLayer);
+  const applyFormat = command('Apply Copied Format', 'brush', () => editSelection(item => parseLayer({
+    ...item, ...copiedFormat.current
+  })), needsLayer || (copiedFormat.current ? '' : 'Copy a layer’s formatting first.'));
+  const scanPicture = dialogCommand('Scan Picture', 'scanner');
+  const digitalCamera = command('Digital Camera', 'camera', () => captureInput.current.click());
+  const printLayout = dialogCommand('Print and reprints', 'print', 'Print layout');
+  const cutLayers = command('Cut layers', 'scissors', () => copy(true), needsLayer);
+  const copyLayers = command('Copy layers', 'clone', () => copy(), needsLayer);
+  const pasteLayers = command('Paste editable layers', 'paste', () => paste(), clipboard.current.length ? '' : 'Copy a layer first.');
+  const contextHelpCommand = command('What’s This?', 'help', () => {
+    setContextHelp(true);
+    setStatus('Choose a control for its description. Escape cancels.');
+  });
+  const canvasTool = name => command(name, canvasToolIcons[name], () => setEditorTool(name),
+    name === 'Nodes' && layer?.Kind !== Kind.Stroke ? 'Select a drawing layer first.' : '');
+  const classicMenus = [
+    ['File', [
+      dialogCommand('New canvas', 'file'), template('New from Template'), openFile, visual('Visual Open', 'open'),
+      command('Open from Web', 'web', () => { setPageImages([]); setSourceUrl(''); beginDialog('Open from Web'); }),
+      scanPicture, digitalCamera,
+      save, dialogCommand('Save As', 'save'),
+      command('Save Selection', 'output', () => openExport('png', true), needsLayer),
+      exportImageCommand, ribbon.output[0], ribbon.output[1], ribbon.output[2],
+      command('Export open projects', 'batch', () => batchExport(documents)),
+      command('Export selected files', 'batch', () => batchInput.current.click()), command('Export a folder', 'batch', () => folderInput.current.click()),
+      command('Web preview', 'web', previewCommand.run), printLayout, pictureSetup,
+      dialogCommand('Picture properties', 'info'), dialogCommand('Find open pictures', 'search'), dialogCommand('Format support', 'info'),
+      command('Paste project data', 'file', () => { setTransferInput(''); beginDialog('Paste project data'); }),
+      command('Close picture', 'close', () => active.saved === project ? closeDocument() : beginDialog('Close picture'))
+    ]],
+    ['Edit', [
+      command('Undo edit', 'rotate', () => travel('before'), history.before.length ? '' : 'There are no earlier edits.'),
+      command('Redo edit', 'rotate', () => travel('after'), history.after.length ? '' : 'There are no later edits.'),
+      copyLayers, cutLayers, pasteLayers,
+      command('Paste as a bitmap', 'retouch', pasteRendered, clipboard.current.length ? '' : 'Copy a layer first.'),
+      command('Paste as New Picture', 'file', () => {
+        const source = clipboard.current;
+        run(() => replace(selectionProject({ ...project, Layers: source }, source.map((_, index) => index)), 'pasted-picture'));
+      }, clipboard.current.length ? '' : 'Copy a layer first.'),
+      command('Duplicate', 'clone', duplicate, needsLayer), command('Delete Selection', 'erase', removeLayer, needsLayer),
+      command('Rasterize selection as copy', 'retouch', flatten, needsLayer),
+      command('Select all', 'pointer', () => selectIndices(layers.map((_, index) => index))),
+      command('Select in background', 'crop', () => selectIndices(layers.flatMap((item, index) => item.X < project.Width && item.Y < project.Height &&
+        item.X + item.Width > 0 && item.Y + item.Height > 0 ? [index] : []))),
+      command('Select none', 'close', () => select(-1)), dialogCommand('Command history', 'rotate', 'History')
+    ]],
+    ['View', [
+      command('Fit background', 'resize', () => { setScratch(false); setZoom(null); }),
+      command('Fit all content', 'resize', () => zoomTo(false)), command('Fit selection', 'resize', () => zoomTo(true), needsLayer),
+      command('Fit picture to background', 'resize', () => run(() => commit(parseProject(fitPicture(project))))),
+      command('Fit background to selection', 'crop', () => fitContent(true), needsLayer),
+      command(backgroundHandles ? 'Hide Background Handles' : 'Show Background Handles', 'resize', () => {
+        setBackgroundHandles(value => !value);
+        if (!backgroundHandles) { setScratch(true); setEditorTool('Move'); }
+      }),
+      command('Pan and Zoom', 'search', () => { setNavigator(value => !value); setScratch(true); setEditorTool('Pan'); }),
+      command(scratch ? 'Hide scratch area' : 'Show scratch area', 'crop', () => setScratch(value => !value)),
+      command(rulers ? 'Hide rulers' : 'Show rulers', 'resize', () => setRulers(value => !value)),
+      command(layersVisible ? 'Hide layers' : 'Show layers', 'gallery', () => setLayersVisible(value => !value)),
+      command(propertiesVisible ? 'Hide properties' : 'Show properties', 'settings', () => setPropertiesVisible(value => !value)),
+      command(snap ? 'Disable Snap to Grid' : 'Enable Snap to Grid', 'texture', () => setSnap(value => !value)),
+      command(play ? 'Pause animation' : 'Play animation', 'motion', () => setPlay(value => !value)),
+      dialogCommand('Background and guides', 'settings'), dialogCommand('Customize Toolbars', 'settings'),
+      dialogCommand('Preferences', 'settings'), dialogCommand('Shortcuts', 'help')
+    ]],
+    ['Insert', [textCommand, command('From File', 'open', () => photoInput.current.click(), layerLimit), visual('Visual Insert', 'insert'),
+      ...artworkCommands, ...shapes, ribbon.web[5]]],
+    ['Format', [...ribbon.text.slice(1), ...ribbon.fill, ...ribbon.edge, ribbon.web[3], backgroundCommand, formatPainter, copyFormat, applyFormat]],
+    ['Tools', [
+      command('Select', 'pointer', () => setEditorTool('Move')), command('Select Region', 'crop', () => setEditorTool('Region')),
+      ...ribbon.draw, ...ribbon.crop.slice(0, 3), ...ribbon.retouch.slice(0, -1),
+      command('Replace', 'retouch', () => replaceInput.current.click(), needsImage), dialogCommand('Options', 'settings', 'Preferences')
+    ]],
+    ['Effects', [...ribbon.effects, ...ribbon.web, inspect('Effects stack', 'effects', 'effects')]],
+    ['Arrange', [
+      command('Group selection', 'clone', () => groupSelection(), selection.length < 2 ? 'Select at least two layers.' : ''),
+      command('Ungroup selection', 'shape', () => groupSelection(true), needsLayer), pictureSetup, inspect('Transform Layer', 'resize', 'transform'),
+      command('Bring to front', 'outline', () => reorder(2), needsLayer), command('Send to back', 'outline', () => reorder(-2), needsLayer),
+      command('Raise one layer', 'outline', () => reorder(1), needsLayer), command('Lower one layer', 'outline', () => reorder(-1), needsLayer),
+      rotateCommand('Rotate 90° right', 90), rotateCommand('Rotate 90° left', -90),
+      mirrorCommand('Flip horizontal', 'FlipX'), mirrorCommand('Flip vertical', 'FlipY'),
+      ...['Left','Center','Right','Top','Middle','Bottom'].map(operation => command('Align ' + operation.toLowerCase(), 'settings',
+        () => commit({ ...project, Layers: arrangeLayers(project, selection, operation, relative) }), needsLayer))
+    ]],
+    ['Window', [allPictures('Tile pictures'), allPictures('Cascade pictures'), dialogCommand('Find open pictures', 'search'),
+      ...documents.map(item => command(item.name, 'window', () => activate(item.id)))]],
+    ['Help', [command('Contents and Index', 'help', () => { setHelpText(''); beginDialog('Contents and Index'); }), contextHelpCommand,
+      dialogCommand('Tutorial', 'gallery'),
+      dialogCommand('Keyboard Shortcuts', 'help', 'Shortcuts'), dialogCommand('Format support', 'info'), dialogCommand('About Canvas Workshop', 'info')]]
+  ];
+  const standardTools = [
+    ['File and output tools', [
+      dialogCommand('New', 'file', 'New canvas'), { ...openFile, label: 'Open' },
+      dialogCommand('Save', 'save', 'Save project'), { ...exportImageCommand, label: 'Export' },
+      printLayout, command('Print Preview', 'pagePreview', () => previewOutput('print', print)), previewCommand, scanPicture, digitalCamera
+    ]],
+    ['Editing tools', [cutLayers, copyLayers, pasteLayers, formatPainter]]
+  ];
+  const setTypography = changes => editSelection(item => item.Kind === Kind.Text
+    ? { ...item, Typography: { ...item.Typography, ...changes } } : item);
 
   return <main ref={root} className={'workshop ' + mode + (defaults.HighContrast ? ' high-contrast' : '')}
-    onKeyDown={keyboard} aria-label="Canvas Workshop">
+    onKeyDown={event => { if (event.key === 'Escape') setContextHelp(false); keyboard(event); }}
+    onClickCapture={event => {
+      if (!contextHelp) return;
+      const target = event.target.closest('button, input, select, summary');
+      if (!target) return;
+      event.stopPropagation(); event.preventDefault(); setContextHelp(false);
+      const label = target.getAttribute('aria-label') || target.closest('label')?.firstChild?.textContent ||
+        target.textContent.trim() || 'This control';
+      const detail = target.getAttribute('title');
+      setHelpText(detail && detail !== label ? label + '. ' + detail : label.trim() + '. See Contents and Index for related workflows.');
+      beginDialog('What’s This?');
+    }} aria-label="Canvas Workshop">
     <header className="topbar">
       <div className="brand"><span className="brand-icon" aria-hidden="true"><i /><i /><i /></span>
         <div><h1>Canvas Workshop</h1><span className="document-name">{filename}</span></div>
       </div>
       <div className="file-actions">
-        <EditorMenu name="File" disabled={busy}>
-          <button onClick={() => beginDialog('New canvas')}>New canvas</button>
-          <button onClick={() => openInput.current.click()}>Open file</button>
-          <details className="menu-submenu"><summary>Open Examples</summary>
-            {examples.map(item => <button key={item.id} title={item.category} onClick={() => openExample(item)}>{item.name}</button>)}
-          </details>
-          <button onClick={() => beginDialog('Save project')}>Save project</button>
-          <button onClick={() => beginDialog('Export image')}>Export image</button>
-          <button onClick={() => previewOutput('web')}>Web preview</button>
-          <button onClick={() => beginDialog('Print layout')}>Print and reprints</button>
-          <button onClick={() => batchExport(documents)}>Export open projects</button>
-          <button onClick={() => batchInput.current.click()}>Export selected files</button>
-        <button onClick={() => folderInput.current.click()}>Export a folder</button>
-          <button onClick={() => beginDialog('Picture properties')}>Picture properties</button>
-        <button onClick={() => beginDialog('Find open pictures')}>Find open pictures</button>
-          <button onClick={() => beginDialog('Format support')}>Format support</button>
-          <button onClick={() => { setTransferInput(''); beginDialog('Paste project data'); }}>Paste project data</button>
-          <button onClick={() => active.saved === project ? closeDocument() : beginDialog('Close picture')}>Close picture</button>
-        </EditorMenu>
-        <button onClick={() => beginDialog('New canvas')} disabled={busy}>New</button>
-        <button onClick={() => openInput.current.click()} disabled={busy}>Open</button>
-        <button onClick={() => beginDialog('Save project')} disabled={busy}>Save</button>
-        <button onClick={() => beginDialog('Export image')} disabled={busy} className="accent">Export</button>
-        {canFullscreen && <button className="screen-button" aria-label={mode === 'fullscreen' ? 'Exit full screen' : 'Full screen'}
-          title={mode === 'fullscreen' ? 'Exit full screen' : 'Full screen'} onClick={() => run(async () => {
+        {canFullscreen && <ToolbarButton command={command(mode === 'fullscreen' ? 'Exit full screen' : 'Full screen',
+          mode === 'fullscreen' ? 'exitFullscreen' : 'fullscreen', () => run(async () => {
             const result = await app.requestDisplayMode({ mode: mode === 'fullscreen' ? 'inline' : 'fullscreen' });
             setMode(result.mode);
-          })}>⛶</button>}
+          }))} disabled={busy} />}
       </div>
       <input ref={openInput} type="file" aria-label="Open artwork" accept={'.canvaswork,' + photoTypes} hidden onChange={e => pickFile(e, false)} />
       <input ref={photoInput} type="file" aria-label="Add photo from file" accept={photoTypes} hidden onChange={e => pickFile(e, true)} />
+      <input ref={fillInput} type="file" aria-label="Open picture fill" accept={photoTypes} hidden onChange={importPictureFill} />
+      <input ref={captureInput} type="file" aria-label="Capture or select an image" accept="image/*" capture="environment" hidden onChange={e => pickFile(e, false)} />
       <input ref={replaceInput} type="file" aria-label="Replace image source" accept={photoTypes} hidden onChange={replaceSource} />
       <input ref={batchInput} type="file" aria-label="Batch files" accept={'.canvaswork,' + photoTypes} multiple hidden onChange={event => {
         const files = Array.from(event.target.files); event.target.value = ''; if (files.length) batchExport(files);
@@ -957,18 +1248,52 @@ function Workshop() {
         else setStatus('The folder has no supported pictures.');
       }} />
     </header>
-    {defaults.ShowTools && <Ribbon groups={ribbonGroups} disabled={busy} />}
+    <nav className="classic-menus" aria-label="Main menu">
+      {classicMenus.map(([name, commands]) => <EditorMenu name={name} key={name} disabled={busy}>
+        {commands.map((item, index) => <React.Fragment key={item.label + ':' + index}>
+          <CommandButton command={item} />
+          {name === 'File' && item === openFile && <details className="menu-submenu">
+            <summary><RibbonIcon name="templates" />Open Examples</summary>
+            {examples.map(example => <button type="button" key={example.id} className="command-row" title={example.category} onClick={() => openExample(example)}>
+              <PictureThumbnail project={example.create()} /><span>{example.name}</span>
+            </button>)}
+          </details>}
+        </React.Fragment>)}
+        {name === 'File' && recent.length > 0 && <details className="menu-submenu">
+          <summary><RibbonIcon name="open" />Recent files</summary>
+          {recent.map(file => <CommandButton key={file.name} command={command(file.name, 'file', () => importFile(file, false))} />)}
+        </details>}
+        {name === 'Arrange' && <Choice label="Align relative to" value={relative} change={setRelative} options={['canvas','selection']} />}
+      </EditorMenu>)}
+    </nav>
+    {defaults.ShowTools && visibleTools.ribbon && <Ribbon groups={ribbonGroups} disabled={busy} />}
     <div className="toolbar">
-      {defaults.ShowTools && <div className="tool-group" role="group" aria-label="Canvas tools">
-        {['Move', 'Brush', 'Line'].map(name => <button key={name} aria-pressed={tool === name} onClick={() => {
-          setEditorTool(name);
-        }}>{name}</button>)}
-        <EditorMenu name="More tools">
-          {['Region','Pan','Curve','Freeform','Nodes'].map(name => <button key={name} disabled={name === 'Nodes' && layer?.Kind !== Kind.Stroke}
-            onClick={() => setEditorTool(name)}>{name === 'Nodes' ? 'Edit path nodes' : name}</button>)}
+      {visibleTools.standard && standardTools.map(([label, commands]) => <div key={label} className="tool-group" role="group" aria-label={label}>
+        {commands.map(item => <ToolbarButton key={item.label} command={item} disabled={busy}
+          pressed={item === formatPainter ? tool === 'Format Painter' : undefined} />)}
+      </div>)}
+      {visibleTools.history && <div className="tool-group" role="group" aria-label="History">
+        <ToolbarButton command={command('Undo', 'undo', () => travel('before'), history.before.length ? '' : 'There are no earlier edits.')} disabled={busy} />
+        <ToolbarButton command={command('Redo', 'redo', () => travel('after'), history.after.length ? '' : 'There are no later edits.')} disabled={busy} />
+      </div>}
+      {defaults.ShowTools && visibleTools.drawing && <div className="tool-group" role="group" aria-label="Canvas tools">
+        {drawingTools.map(name => <ToolbarButton key={name} command={canvasTool(name)} pressed={tool === name} disabled={busy} />)}
+        <ToolbarButton command={command('Draw AutoShapes', 'shape', () => showCatalog('draw-shapes', 'Draw AutoShapes', 'shape'), layerLimit)} disabled={busy} />
+        <EditorMenu name="More tools" icon={<RibbonIcon name="more" />} disabled={busy}>
+          <CommandButton command={{ ...canvasTool('Nodes'), label: 'Edit path nodes' }} />
+          <CommandButton command={ribbon.draw[4]} />
+          <CommandButton command={ribbon.draw[5]} />
         </EditorMenu>
       </div>}
-      {['Brush','Line','Curve','Freeform'].includes(tool) && <div className="pen">
+      {visibleTools.standard && <div className="tool-group object-tools" role="group" aria-label="Object tools">
+        <ToolbarButton command={ribbon.web[5]} disabled={busy} />
+        <ToolbarButton command={{ ...ribbon.fill[0], label: 'Fill Color' }} disabled={busy} />
+        <EditorMenu name="Arrange layers" icon={<RibbonIcon name="arrange" />} disabled={busy}>
+          {classicMenus.find(([name]) => name === 'Arrange')[1].map(item => <CommandButton key={item.label} command={item} />)}
+        </EditorMenu>
+        <ToolbarButton command={{ ...contextHelpCommand, label: 'Context Help' }} disabled={busy} />
+      </div>}
+      {['Brush','Line','Curve','Freeform','Arrow'].includes(tool) && <div className="pen">
         <input aria-label="Brush colour" type="color" value={pen.color.length === 7 ? pen.color : '#' + pen.color.slice(3)}
           onChange={e => setPen({ ...pen, color: e.target.value })} />
         <input aria-label="Brush width" type="number" min="1" max="200" value={pen.width}
@@ -978,53 +1303,52 @@ function Workshop() {
         <input aria-label="Brush opacity" type="range" min="0.05" max="1" step=".05" value={pen.opacity}
           onChange={e => setPen({ ...pen, opacity: +e.target.value })} />
       </div>}
-      <div className="tool-group undo" role="group" aria-label="History">
-        <button onClick={() => travel('before')} disabled={!history.before.length || busy} aria-label="Undo" title="Undo">↶</button>
-        <button onClick={() => travel('after')} disabled={!history.after.length || busy} aria-label="Redo" title="Redo">↷</button>
-      </div>
-      <EditorMenu name="Edit" disabled={busy}>
-        <button disabled={!editAvailable} onClick={() => copy()}>Copy layers</button>
-        <button disabled={!editAvailable} onClick={() => copy(true)}>Cut layers</button>
-        <button disabled={!clipboard.current.length} onClick={() => paste()}>Paste editable layers</button>
-        <button disabled={!clipboard.current.length} onClick={pasteRendered}>Paste as a bitmap</button>
-        <button disabled={!editAvailable} onClick={flatten}>Rasterize selection as copy</button>
-        <button onClick={() => selectIndices(layers.map((_, index) => index))}>Select all</button>
-        <button onClick={() => selectIndices(layers.flatMap((item, index) => item.X < project.Width && item.Y < project.Height &&
-          item.X + item.Width > 0 && item.Y + item.Height > 0 ? [index] : []))}>Select in background</button>
-        <button onClick={() => select(-1)}>Select none</button>
-        <button onClick={() => beginDialog('History')}>Command history</button>
-      </EditorMenu>
-      <EditorMenu name="Arrange" disabled={!editAvailable}>
-        <button onClick={() => groupSelection()} disabled={selection.length < 2}>Group selection</button>
-        <button onClick={() => groupSelection(true)}>Ungroup selection</button>
-        <button onClick={() => reorder(2)}>Bring to front</button><button onClick={() => reorder(-2)}>Send to back</button>
-        <button onClick={() => commit({ ...project, Layers: rotateLayers(layers, selection, 90) })}>Rotate 90° right</button>
-        <button onClick={() => commit({ ...project, Layers: rotateLayers(layers, selection, -90) })}>Rotate 90° left</button>
-        <Choice label="Align relative to" value={relative} change={setRelative} options={['canvas','selection']} />
-        {['Left','Center','Right','Top','Middle','Bottom'].map(operation => <button key={operation}
-          onClick={() => commit({ ...project, Layers: arrangeLayers(project, selection, operation, relative) })}>Align {operation.toLowerCase()}</button>)}
-      </EditorMenu>
-      <EditorMenu name="View">
-        <button onClick={() => { setScratch(false); setZoom(null); }}>Fit background</button>
-        <button onClick={() => zoomTo(false)}>Fit all content</button>
-        <button disabled={!editAvailable} onClick={() => zoomTo(true)}>Fit selection</button>
-        <button onClick={() => setScratch(value => !value)}>{scratch ? 'Hide scratch area' : 'Show scratch area'}</button>
-        <button onClick={() => setRulers(value => !value)}>{rulers ? 'Hide rulers' : 'Show rulers'}</button>
-        <button onClick={() => setLayersVisible(value => !value)}>{layersVisible ? 'Hide layers' : 'Show layers'}</button>
-        <button onClick={() => setPropertiesVisible(value => !value)}>{propertiesVisible ? 'Hide properties' : 'Show properties'}</button>
-        <button onClick={() => setPlay(value => !value)}>{play ? 'Pause animation' : 'Play animation'}</button>
-        <button onClick={() => beginDialog('Background and guides')}>Background and guides</button>
-        <button disabled={!layers.length} onClick={() => run(() => commit(parseProject(fitPicture(project))))}>Fit picture to background</button>
-        <button onClick={() => beginDialog('Preferences')}>Preferences</button>
-        <button onClick={() => beginDialog('Shortcuts')}>Shortcuts</button>
-      </EditorMenu>
-      <div className="zoom">
-        <button onClick={() => setZoom(null)} aria-pressed={zoom === null}>Fit</button>
+      {visibleTools.zoom && <div className="zoom">
+        <ToolbarButton command={command('Fit', 'fit', () => setZoom(null))} pressed={zoom === null} />
         <input aria-label="Zoom percent" type="range" min="1" max="200" value={Math.round(scale * 100)}
           onChange={e => setZoom(Number(e.target.value) / 100)} />
         <input type="number" aria-label="Exact zoom percent" min="1" max="200" value={Math.round(scale * 100)}
           onChange={e => setZoom(clamp(+e.target.value, 1, 200) / 100)} />
-      </div>
+      </div>}
+      {navigator && <div className="navigator" role="group" aria-label="Pan and zoom navigator">
+        <button type="button" className="navigator-preview" aria-label="Center on artwork" onClick={event => {
+          const pane = stage.current, artwork = canvas.current.getBoundingClientRect(), view = pane.getBoundingClientRect();
+          const thumbnail = event.currentTarget.getBoundingClientRect();
+          const x = event.detail ? (event.clientX - thumbnail.left) / thumbnail.width : .5;
+          const y = event.detail ? (event.clientY - thumbnail.top) / thumbnail.height : .5;
+          pane.scrollTo(pane.scrollLeft + artwork.left - view.left + (origin.X + x * project.Width) * scale - view.width / 2,
+            pane.scrollTop + artwork.top - view.top + (origin.Y + y * project.Height) * scale - view.height / 2);
+        }}><PictureThumbnail project={project} /></button>
+        <ToolbarButton command={command('Zoom out', 'zoomOut', () => setZoom(clamp(scale / 1.25, .01, 2)))} />
+        <output>{Math.round(scale * 100)}%</output>
+        <ToolbarButton command={command('Zoom in', 'zoomIn', () => setZoom(clamp(scale * 1.25, .01, 2)))} />
+        <button type="button" onClick={() => setZoom(null)}>Fit artwork</button>
+        <button type="button" onClick={() => zoomTo(true)} disabled={!selection.length}>Fit selection</button>
+        <ToolbarButton command={command('Close navigator', 'close', () => setNavigator(false))} />
+      </div>}
+      {visibleTools.formatting && <div className="formatting-toolbar" role="group" aria-label="Formatting toolbar">
+        <select aria-label="Toolbar font family" title="Font family" disabled={busy || !!needsText}
+          value={needsText ? '' : layer.Typography.Font} onChange={event => setTypography({ Font: event.target.value })}>
+          {needsText && <option value="">Font family</option>}
+          {[...new Set([...(needsText ? [] : [layer.Typography.Font]), 'Segoe UI', 'Arial', 'Georgia', 'Tahoma', 'Times New Roman', 'Courier New'])]
+            .map(font => <option key={font}>{font}</option>)}
+        </select>
+        <select aria-label="Toolbar font size" title="Font size" disabled={busy || !!needsText}
+          value={needsText ? '' : layer.FontSize} onChange={event => {
+            const FontSize = Number(event.target.value);
+            editSelection(item => item.Kind === Kind.Text ? { ...item, FontSize } : item);
+          }}>
+          {needsText && <option value="">Size</option>}
+          {[...new Set([...(needsText ? [] : [layer.FontSize]), 8, 10, 12, 16, 20, 24, 32, 36, 48, 60, 72, 96])]
+            .sort((a, b) => a - b).map(size => <option key={size}>{size}</option>)}
+        </select>
+        {['Bold', 'Italic'].map(name => <ToolbarButton key={name} disabled={busy}
+          command={command(name, name.toLowerCase(), () => setTypography({ [name]: !layer.Typography[name] }), needsText)}
+          pressed={!needsText && layer.Typography[name]} />)}
+        {['Left', 'Center', 'Right'].map((side, Alignment) => <ToolbarButton key={side} disabled={busy}
+          command={command('Align text ' + side.toLowerCase(), 'align' + side, () => setTypography({ Alignment }), needsText)}
+          pressed={!needsText && layer.Typography.Alignment === Alignment} />)}
+      </div>}
     </div>
     <nav className="document-tabs" aria-label="Open pictures">
       {documents.map(item => <button key={item.id} aria-current={item.id === active.id ? 'page' : undefined}
@@ -1045,7 +1369,9 @@ function Workshop() {
           </select>
         </div>
         <EditorMenu name="Stock artwork" disabled={busy || layers.length >= maxLayers}>
-          {Object.keys(stock).map(name => <button key={name} onClick={() => addStock(name)}>{name}</button>)}
+          {Object.keys(stock).map(name => <CommandButton key={name} command={{
+            ...command(name, 'gallery', () => addStock(name)), preview: 'data:image/svg+xml;base64,' + svgBytes(stock[name])
+          }} />)}
         </EditorMenu>
         <ol className="layer-list">
           {layers.map((item, index) => ({ item, index })).reverse().map(({ item, index }) => <li key={index}>
@@ -1064,7 +1390,8 @@ function Workshop() {
           <button onClick={removeLayer} disabled={!layer || busy}>Delete</button>
         </div>
       </aside>
-      <section className={'stage tool-' + tool.toLowerCase() + (scratch ? ' show-scratch' : '')} ref={stage} aria-label="Artwork viewport"
+      <section className={'stage tool-' + tool.toLowerCase().replaceAll(' ', '-') +
+        (Object.hasOwn(dragShapes, tool) ? ' drawing-shape' : '') + (scratch ? ' show-scratch' : '')} ref={stage} aria-label="Artwork viewport"
         onDragOver={e => e.preventDefault()} onDrop={e => {
           e.preventDefault();
           const file = e.dataTransfer.files[0];
@@ -1084,12 +1411,15 @@ function Workshop() {
         <div className="panel-head"><h2>Layer properties</h2></div>
         <Inspector key={active.id + '/' + selected + '/' + inspectorRevision} layer={layer} apply={changeLayer} cutout={changeCutout} tracing={tool === 'Trace'}
           advanced={layer && <>
-            <div className="button-wrap"><button type="button" onClick={() => beginDialog('Palette')}>Palette</button>
+            <div className="button-wrap"><button type="button" onClick={() => { setSolidPalette(false); beginDialog('Palette'); }}>Palette</button>
               {layer.Kind !== Kind.Image && <EditorMenu name="Fill with stock">
-                {Object.keys(stock).map(name => <button key={name} type="button" onClick={() => changeLayer({ ...layer,
-                  Appearance: { ...layer.Appearance, Pattern: 'image', PatternImage: svgBytes(stock[name]) } })}>{name}</button>)}
+                {Object.keys(stock).map(name => <CommandButton key={name} command={{
+                  ...command(name, 'gallery', () => changeLayer({ ...layer,
+                    Appearance: { ...layer.Appearance, Pattern: 'image', PatternImage: svgBytes(stock[name]), PatternPng: null } })),
+                  preview: 'data:image/svg+xml;base64,' + svgBytes(stock[name])
+                }} />)}
               </EditorMenu>}</div>
-            <EffectControls layer={layer} preview={setEffectPreview}
+            <EffectControls layer={layer} preview={setEffectPreview} request={panelRequest}
               commit={effect => run(() => editSelection(item => item.Effects.length >= 12 ? item :
                 parseLayer({ ...item, Effects: [...item.Effects, effect] })))}
               remove={index => changeLayer({ ...layer, Effects: layer.Effects.filter((_, i) => i !== index) })}
@@ -1114,16 +1444,105 @@ function Workshop() {
       {layer && <span className="cursor-readout">{Math.round(layer.Width)} × {Math.round(layer.Height)}</span>}
       <span className="dimensions" title={'Canvas Workshop card ' + cardRevision}>{project.Width} × {project.Height} px</span>
     </footer>
-    {['New canvas','Canvas size and crop','Save project','Save and close','Export image'].includes(dialog) &&
+    {['New canvas','Canvas size and crop','Save project','Save As','Save and close','Export image'].includes(dialog) &&
       <FileDialog key={dialog} mode={dialog} project={dialog === 'New canvas' ? { ...blank(), ...defaults } : project}
-        filename={filename} close={closeDialog} apply={applyDialog} busy={busy} hasSelection={!!selection.length} defaultQuality={defaults.Quality} />}
+        filename={filename} close={closeDialog} apply={applyDialog} busy={busy} hasSelection={!!selection.length}
+        defaultQuality={defaults.Quality} preset={exportPreset} />}
+    {dialog === 'Catalog' && catalog?.type === 'examples' && <ExampleCatalog title={catalog.title} categories={catalog.categories}
+      close={closeDialog} open={item => { openExample(item); closeDialog(); }} />}
+    {dialog === 'Catalog' && catalog?.type === 'artwork' && <StockCatalog title={catalog.title} close={closeDialog}
+      choose={name => { addStock(name); closeDialog(); }} />}
+    {dialog === 'Catalog' && catalog?.type === 'preset' && <PresetCatalog title={catalog.title} icon={catalog.kind}
+      items={presets[catalog.title]} close={closeDialog} choose={selectPreset} />}
+    {dialog === 'Catalog' && ['open','insert'].includes(catalog?.type) && <VisualBrowser title={catalog.title}
+      accept={(catalog.type === 'open' ? '.canvaswork,' : '') + photoTypes} close={closeDialog}
+      choose={file => { closeDialog(); importFile(file, catalog.type === 'insert'); }} />}
+    {dialog === 'Catalog' && ['shapes','draw'].includes(catalog?.type) && <Dialog title={catalog.title} close={closeDialog}>
+      <div className="catalog-grid">
+        {(catalog.type === 'shapes' ? shapes : [
+          drawing('Line', 'edit'), drawing('Curve', 'curve'), drawing('Freeform', 'shape'),
+          command('Edit path nodes', 'curve', () => setEditorTool('Nodes'), layer?.Kind === Kind.Stroke ? '' : 'Select a drawing layer first.')
+        ]).map(item => <CommandButton key={item.label} command={item} onRun={closeDialog} />)}
+      </div>
+    </Dialog>}
+    {dialog === 'Catalog' && catalog?.type === 'draw-shapes' && <Dialog title={catalog.title} close={closeDialog}>
+      <div className="catalog-grid">{Object.entries(dragShapes).map(([name, kind]) =>
+        <button type="button" key={name} onClick={() => { setEditorTool(name); closeDialog(); }}>
+          <LayerThumbnail layer={{ Kind: kind }} />{name}
+        </button>)}</div>
+    </Dialog>}
+    {dialog === 'Open from Web' && <Dialog title={dialog} close={closeDialog}>
+      <label className="field">Saved web page<input type="file" accept=".html,.htm,text/html" onChange={discoverPageImages} disabled={busy} /></label>
+      <div className="catalog-grid">{pageImages.map(({ source, name }, index) =>
+        <button key={index} type="button" disabled={busy} onClick={() => importWebImage(source, name)}>
+          <RibbonIcon name="retouch" />{name}
+        </button>)}</div>
+      <Property label="Image data URL" value={sourceUrl} onChange={setSourceUrl} />
+      <button className="accent" disabled={!sourceUrl.trim() || busy} onClick={() => importWebImage()}>Open web image</button>
+    </Dialog>}
+    {dialog === 'Scan Picture' && <Dialog title={dialog} close={closeDialog}>
+      <p>Open an image saved by your scanner.</p>
+      <button type="button" onClick={() => { closeDialog(); openInput.current.click(); }}>Choose scanned image</button>
+    </Dialog>}
+    {dialog === 'Save for Use In' && <Dialog title={dialog} close={closeDialog}>
+      <CommandButton command={command('Web page with links', 'web', () => openExport('html'))} />
+      <CommandButton command={command('Image for a document or slide', 'retouch', () => openExport('png'))} />
+      <CommandButton command={animation} />
+      <CommandButton command={dialogCommand('Printable layout', 'print', 'Print layout')} />
+    </Dialog>}
+    {dialog === 'Batch Save' && <Dialog title={dialog} close={closeDialog}>
+      <CommandButton command={command('All open pictures', 'window', () => batchExport(documents), busy ? 'Export in progress.' : '')} />
+      <CommandButton command={command('Choose image files', 'open', () => { closeDialog(); batchInput.current.click(); })} />
+      <CommandButton command={command('Choose a folder', 'open', () => { closeDialog(); folderInput.current.click(); })} />
+    </Dialog>}
+    {dialog === 'Effect Presets' && <Dialog title={dialog} close={closeDialog}>
+      <p>Load a Canvas Workshop effects JSON file to apply a saved effect stack to the selected layer. Windows DLL plug-ins require a native Windows editor.</p>
+      <label className="field">Import effect preset<input type="file" accept=".json" disabled={!layer || busy} onChange={importEffectPreset} /></label>
+      <button type="button" disabled={!layer || busy} onClick={() => run(() => deliver(new Blob([JSON.stringify({
+        format: 'canvas-workshop-effects', effects: layer.Effects
+      })], { type: 'application/json' }), 'workshop-effects.json'))}>Save effect preset</button>
+    </Dialog>}
+    {['Tile pictures','Cascade pictures'].includes(dialog) && <OpenPictures title={dialog} documents={documents}
+      close={closeDialog} choose={id => { activate(id); closeDialog(); }} />}
+    {dialog === 'Contents and Index' && <Dialog title={dialog} close={closeDialog}>
+      <Property label="Find a command" value={helpText} onChange={setHelpText} />
+      {[...classicMenus, ...ribbonGroups.map(item => [item.label + ' ribbon', item.actions])].map(([label, actions]) => {
+        const matches = actions.filter(action => (label + ' ' + action.label).toLowerCase().includes(helpText.trim().toLowerCase())
+          && action.label !== 'Contents and Index' && action.label !== 'What’s This?');
+        if (!matches.length) return null;
+        return <details key={label} open={Boolean(helpText.trim())}><summary><RibbonIcon name="help" />{label}</summary>
+          {matches.map((action, index) => <CommandButton key={action.label + ':' + index} command={action} onRun={closeDialog} />)}</details>;
+      })}
+    </Dialog>}
+    {dialog === 'What’s This?' && <Dialog title={dialog} close={closeDialog}><p>{helpText}</p></Dialog>}
+    {dialog === 'Tutorial' && <Dialog title={dialog} close={closeDialog}>
+      <ol className="tutorial-steps">
+        <li>Open Coastal Field Day from File → Open Examples. Each picture element opens as a layer.</li>
+        <li>Add editable text with the Text ribbon. Use Designer Text to apply a style while keeping the words editable.</li>
+        <li>Select a picture layer and use Crop &amp; size → Cut Out. Draw the mask and choose where the copy goes.</li>
+        <li>Save the project and use Output → Save for Use In to create a finished image.</li>
+      </ol>
+      <button className="accent" onClick={() => { openExample(examples[1]); closeDialog(); }}>Open Coastal Field Day</button>
+    </Dialog>}
+    {dialog === 'About Canvas Workshop' && <Dialog title={dialog} close={closeDialog}>
+      <p>Canvas Workshop is Pannrum’s local layer-based graphics editor. Card revision {cardRevision}.</p>
+    </Dialog>}
+    {dialog === 'Customize Toolbars' && <Dialog title={dialog} close={closeDialog}>
+      {Object.entries({ ribbon: 'Editing ribbon', standard: 'Standard toolbar', drawing: 'Canvas drawing tools',
+        formatting: 'Formatting toolbar', history: 'History buttons', zoom: 'Quick zoom controls' })
+        .map(([key, label]) => <Property key={key} type="checkbox" label={label} value={visibleTools[key]}
+          onChange={value => setVisibleTools(current => ({ ...current, [key]: value }))} />)}
+    </Dialog>}
     {['Preferences','Background and guides','Picture properties'].includes(dialog) && <CanvasOptions key={dialog}
       mode={dialog} project={project} defaults={defaults} close={closeDialog} save={saveOptions} fit={fitContent}
       showGrid={grid} setGrid={setGrid} snap={snap} setSnap={setSnap} gridSize={gridSize} setGridSize={setGridSize} />}
     {dialog === 'Palette' && <ColorPalette value={sampleColor || (layer?.Color || pen.color).replace(/^#(..)(......)$/, '#$2')}
       close={closeDialog} sample={() => { closeDialog(); setEditorTool('Sample'); }} apply={color => {
-        setPen(value => ({ ...value, color })); if (layer && layer.Kind !== Kind.Image) changeLayer({ ...layer, Color: color });
-        setSampleColor(''); closeDialog();
+        setPen(value => ({ ...value, color }));
+        if (layer && layer.Kind !== Kind.Image) changeLayer(solidPalette ?
+          { ...layer, Color: color, Appearance: { ...layer.Appearance, GradientColor: null, GradientMiddle: null,
+            Pattern: 'none', PatternImage: null, PatternPng: null } } : { ...layer, Color: color });
+        setSampleColor(''); setSolidPalette(false); closeDialog();
       }} />}
     {dialog === 'Close picture' && <Dialog title={dialog} close={closeDialog}><p>Save changes to {filename} before closing?</p>
       <div className="dialog-actions"><button onClick={closeDocument}>Discard changes</button>

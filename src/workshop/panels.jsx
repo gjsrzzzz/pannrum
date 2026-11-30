@@ -3,11 +3,14 @@ import { Property } from './inspector.jsx';
 import { effectNames, maxSide } from './model.mjs';
 import { stock } from './examples.mjs';
 
-export function EditorMenu({ name, children, disabled }) {
+export function EditorMenu({ name, children, disabled, icon }) {
   const [open, setOpen] = useState(false);
   return <div className="editor-menu" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
     onKeyDown={event => { if (event.key === 'Escape') { setOpen(false); event.currentTarget.querySelector('button').focus(); } }}>
-    <button type="button" aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)}>{name}</button>
+    <button type="button" aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)}
+      className={icon ? 'tool-button' : undefined} aria-label={icon ? name : undefined} title={icon ? name : undefined}>
+      {icon || name}
+    </button>
     {open && <div className="menu-popup" aria-label={name + ' commands'} onClick={event => {
       if (event.target.closest('button')) setOpen(false);
     }}>{children}</div>}
@@ -82,8 +85,11 @@ export function CanvasOptions({ mode, project, defaults, close, save, fit, showG
   </Dialog>;
 }
 
-export function EffectControls({ layer, preview, commit, remove, copy, paste, applyStyle }) {
-  const [draft, setDraft] = useState({ Name: 'Glow', Amount: .55, Color: '#E5AB72', Angle: 45, Bevel: .35, Light: .6 });
+export function EffectControls({ layer, preview, commit, remove, copy, paste, applyStyle, request }) {
+  const [draft, setDraft] = useState({ Name: request?.effect || 'Glow', Amount: .55, Color: '#E5AB72', Angle: 45, Bevel: .35, Light: .6 });
+  useLayoutEffect(() => {
+    if (request?.effect) setDraft(current => ({ ...current, Name: request.effect }));
+  }, [request]);
   const set = (key, value) => setDraft(current => ({ ...current, [key]: value }));
   return <details data-section="effects"><summary>Effects stack</summary>
     <Choice label="Effect" value={draft.Name} change={v => set('Name', v)} options={effectNames} />

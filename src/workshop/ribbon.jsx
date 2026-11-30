@@ -48,6 +48,33 @@ const artwork = {
   print: ['M7 4h10v5M4 9h16v8h-3m-10 0H4zm3 5h10v7H7z', 'M16 11h2'],
   batch: ['M5 6h12v13H5zm3-3h12v13', 'm8 13 3 3 4-5'],
   pointer: ['M5 3l14 9-7 1-2 7z', 'M4 21h4'],
+  line: ['M5 19 19 5', 'M4 17v3h3M17 4h3v3'],
+  region: ['M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5', 'M9 12h6m-3-3v6'],
+  pan: ['M12 4v16M4 12h16M9 7l3-3 3 3M9 17l3 3 3-3M7 9l-3 3 3 3m10-6 3 3-3 3', 'M12 12h.1'],
+  freeform: ['M4 16c2 1 4-1 3-5s5-6 7-3-2 4-1 7 4 2 7-3', 'M4 16h.1M20 12h.1'],
+  nodes: ['M6 17c3-7 7-3 12-10m-11 9 3-7m6-1-3 6', 'M4 17h3v3H4zm13-13h3v3h-3z'],
+  more: ['M4 7h16M4 12h16M4 17h16', 'M8 5v4m7 1v4m-4 1v4'],
+  undo: ['M4 10h10a5 5 0 0 1 0 10h-3', 'M9 5l-5 5 5 5'],
+  redo: ['M20 10H10a5 5 0 0 0 0 10h3', 'm15 5 5 5-5 5'],
+  scanner: ['M4 13h16l2 5H2zm-2 5v2h20v-2M7 13V5h10v8', 'M7 16h6m5 2h.1'],
+  camera: ['M3 8h4l2-3h6l2 3h4v12H3zM12 10a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', 'M18 10h.1'],
+  pagePreview: ['M5 3h10l3 3v6M5 3v17h5', 'M16 12a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zm3 6 3 3'],
+  scissors: ['M9 10 20 4M9 14l11 6M9 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm0 4a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', 'M13 12h.1'],
+  paste: ['M9 5V3h6v5H9zM9 5H5v16h14V5h-4', 'M8 13h8m-8 4h5'],
+  arrange: ['M4 9v11h11v-4M9 4h11v11H9z', 'M13 11l3-3m-3 0h3v3'],
+  arrow: ['M4 20 19 5', 'M11 5h8v8'],
+  rectangle: ['M4 6h16v12H4z', 'M4 6h.1m15.9 12h.1'],
+  ellipse: ['M20 12c0 3.5-3.6 6-8 6s-8-2.5-8-6 3.6-6 8-6 8 2.5 8 6z', 'M4 12h.1m15.9 0h.1'],
+  bold: ['M7 20V4h6c6 0 6 8 0 8H7m6 0c7 0 7 8 0 8H7', 'M7 4h3'],
+  italic: ['M14 4 9 20', 'M11 4h8M5 20h8'],
+  alignLeft: ['M4 5h16M4 15h16', 'M4 10h10M4 20h10'],
+  alignCenter: ['M4 5h16M4 15h16', 'M7 10h10M7 20h10'],
+  alignRight: ['M4 5h16M4 15h16', 'M10 10h10m-10 10h10'],
+  fullscreen: ['M4 9V4h5m6 0h5v5', 'M20 15v5h-5m-6 0H4v-5'],
+  exitFullscreen: ['M4 9h5V4m6 0v5h5', 'M20 15h-5v5m-6 0v-5H4'],
+  zoomIn: ['M16.5 10.5a6 6 0 1 1-12 0 6 6 0 0 1 12 0zM15 15l5 5', 'M8 10.5h5m-2.5-2.5v5'],
+  zoomOut: ['M16.5 10.5a6 6 0 1 1-12 0 6 6 0 0 1 12 0zM15 15l5 5', 'M8 10.5h5'],
+  fit: ['M4 9V4h5m6 0h5v5M20 15v5h-5m-6 0H4v-5', 'M8 8h8v8H8z'],
   window: ['M3 4h18v16H3zM3 8h18', 'M12 9v10'],
   help: ['M4 4h16v16H4zM9 9c0-3 6-3 6 0 0 2-3 2-3 4', 'M12 16h.1'],
   info: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z', 'M12 8h.1m0 3v5'],
@@ -56,10 +83,10 @@ const artwork = {
 };
 
 export function RibbonIcon({ name }) {
-  const [outline, accent] = artwork[name] || artwork.settings;
+  const [outline, detail] = artwork[name] || artwork.settings;
   return <svg className="ribbon-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
     <path d={outline} />
-    <path className="ribbon-icon-accent" d={accent} />
+    <path d={detail} />
   </svg>;
 }
 export function CommandButton({ command, onRun }) {
@@ -67,6 +94,14 @@ export function CommandButton({ command, onRun }) {
   return <button className="command-row" type="button" disabled={Boolean(unavailable)}
     title={unavailable || label} onClick={() => { onRun?.(); run(); }}>
     {preview ? <img alt="" src={preview} /> : <RibbonIcon name={icon} />}<span>{label}</span>
+  </button>;
+}
+
+export function ToolbarButton({ command, pressed, disabled }) {
+  const { label, icon, run, unavailable } = command;
+  return <button className="tool-button" type="button" aria-label={label} aria-pressed={pressed}
+    title={unavailable || label} disabled={disabled || Boolean(unavailable)} onClick={run}>
+    <RibbonIcon name={icon} />
   </button>;
 }
 
