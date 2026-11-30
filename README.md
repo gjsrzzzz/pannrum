@@ -4,9 +4,9 @@ Pannrum is a standalone Windows host for local MCP Apps. It ships with Canvas Wo
 
 ## Run on Windows
 
-Install x64 Node.js 24, the x64 MSVC Rust toolchain, Visual Studio C++ Build Tools with the Windows SDK, and WebView2.
+Install a current x64 Node.js LTS release (24 or newer), the stable x64 MSVC Rust toolchain, Visual Studio C++ Build Tools with the Windows SDK, and WebView2.
 
-To install the C++ Build Tools and Windows SDK with WinGet, run this from the repository root in an administrator PowerShell. If Visual Studio Build Tools is already installed, use **Modify** in Visual Studio Installer to add **Desktop development with C++** and the Windows SDK.
+Run this from the repository root in an administrator PowerShell. The script checks for a working toolchain first. It adds the C++ workload and Windows SDK to an existing Visual Studio installation, or uses WinGet to install the current stable Build Tools on a fresh machine.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-windows-build-tools.ps1
