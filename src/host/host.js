@@ -233,6 +233,34 @@ async function restoreChat(id, undo) {
     renderHistory();
   } finally { undo.disabled = false; }
 }
+
+const renameDialog = $('rename-chat-dialog');
+const renameInput = $('chat-name');
+const renameSave = $('save-chat-name');
+let renamingChatId;
+
+function openChatRename(chat) {
+  renamingChatId = chat.id;
+  renameInput.value = chat.title;
+  $('rename-error').textContent = '';
+  renameDialog.showModal();
+  renameInput.select();
+}
+const saveChatName = guarded(async () => {
+  if (renameSave.disabled) return;
+  renameSave.disabled = $('cancel-chat-rename').disabled = true;
+  try {
+    const { chat } = await api('/api/host/history/rename', { id: renamingChatId, title: renameInput.value });
+    state.chats = state.chats.map(item => item.id === chat.id ? { ...item, title: chat.title } : item);
+    renderHistory();
+    renameDialog.close();
+    $('history').querySelector(`[data-chat-id="${CSS.escape(chat.id)}"]`)?.focus();
+  } finally { renameSave.disabled = $('cancel-chat-rename').disabled = false; }
+}, 'rename-error');
+renameDialog.onsubmit = event => { event.preventDefault(); void saveChatName(); };
+renameDialog.oncancel = event => { if (renameSave.disabled) event.preventDefault(); };
+$('cancel-chat-rename').onclick = () => renameDialog.close();
+
 async function refresh() {
   const previous = $('connection').value; state = await api('/api/host/state');
   const retained = new Set([...state.chats, ...state.trash].map(chat => chat.id));
@@ -258,11 +286,17 @@ function renderHistory() {
     button.textContent = button.title = chat.title;
     button.dataset.chatId = chat.id;
     button.onclick = guarded(() => loadChat(chat.id));
+    const rename = document.createElement('button');
+    rename.className = 'rename-chat';
+    rename.textContent = '✎';
+    rename.title = 'Rename chat';
+    rename.setAttribute('aria-label', 'Rename chat: ' + chat.title);
+    rename.onclick = () => openChatRename(chat);
     remove.textContent = 'Delete';
     remove.className = 'delete-chat';
     remove.setAttribute('aria-label', 'Delete chat: ' + chat.title);
     remove.onclick = guarded(() => deleteChat(chat));
-    row.append(button, remove);
+    row.append(button, rename, remove);
     $('history').append(row);
   }
   markActiveChat();
@@ -712,6 +746,90 @@ function pluginSettings() {
 $('plugins-button').onclick = () => { pluginSettings(); $('plugins').showModal(); };
 $('close-plugins').onclick = () => $('plugins').close();
 $('plugin-file').onchange = guarded(async () => { const file = $('plugin-file').files[0]; if (!file) return; if (file.size > 24000000) throw Error('Plugin bundles must be below 24 MB.'); const bytes = new Uint8Array(await file.arrayBuffer()); let binary = ''; for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192)); await api('/api/host/plugins/install', { bytes: btoa(binary) }); $('plugin-file').value = ''; await refresh(); pluginSettings(); });
+function enablePanelResizing(preferences, save) {
+  const layout = $('layout');
+  const sidebarHandle = $('sidebar-divider');
+  const chatHandle = $('chat-divider');
+  const widths = { ...preferences };
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  let measures, drag, saveTimer;
+
+  function render() {
+    const room = layout.clientWidth - sidebarHandle.offsetWidth - chatHandle.offsetWidth;
+    if (room <= 0) return;
+    const hasSidebar = sidebarHandle.offsetWidth > 0;
+    const sidebarMin = 144;
+    const sidebarMax = Math.max(sidebarMin, room - 590);
+    const sidebarDefault = Number.parseFloat(getComputedStyle(layout).getPropertyValue('--sidebar-default'));
+    const sidebar = hasSidebar ? clamp(widths.sidebar ?? sidebarDefault, sidebarMin, sidebarMax) : 0;
+    const mainWidth = room - sidebar;
+    const chatMin = Math.round(Math.min(270, mainWidth * 0.42));
+    const chatMax = mainWidth - Math.round(Math.min(320, mainWidth * 0.5));
+    const chat = clamp(Math.round(mainWidth * (widths.chat ?? 0.415)), chatMin, chatMax);
+    layout.style.setProperty('--sidebar-width', sidebar + 'px');
+    layout.style.setProperty('--chat-width', chat + 'px');
+    measures = {
+      mainWidth, sidebar: { width: sidebar, min: sidebarMin, max: sidebarMax },
+      chat: { width: chat, min: chatMin, max: chatMax }
+    };
+    for (const [part, handle] of [['sidebar', sidebarHandle], ['chat', chatHandle]]) {
+      if (!handle.offsetWidth) continue;
+      const { width, min, max } = measures[part];
+      handle.setAttribute('aria-valuemin', String(min));
+      handle.setAttribute('aria-valuemax', String(max));
+      handle.setAttribute('aria-valuenow', String(width));
+      handle.setAttribute('aria-valuetext', width + ' pixels');
+    }
+  }
+
+  function change(part, width) {
+    const { min, max } = measures[part];
+    const next = clamp(width, min, max);
+    widths[part] = part === 'sidebar' ? next : next / measures.mainWidth;
+    render();
+  }
+  function persist(delay = 0) {
+    clearTimeout(saveTimer);
+    if (delay) saveTimer = setTimeout(() => save({ ...widths }), delay);
+    else save({ ...widths });
+  }
+
+  for (const [part, handle] of [['sidebar', sidebarHandle], ['chat', chatHandle]]) {
+    handle.onpointerdown = event => {
+      if (event.button !== 0 || drag || !measures) return;
+      handle.focus();
+      drag = { pointer: event.pointerId, start: event.clientX, width: measures[part].width };
+      handle.setPointerCapture(event.pointerId);
+      layout.classList.add('resizing-panels');
+    };
+    handle.onpointermove = event => {
+      if (drag?.pointer === event.pointerId && handle.hasPointerCapture(event.pointerId))
+        change(part, drag.width + event.clientX - drag.start);
+    };
+    handle.onlostpointercapture = event => {
+      if (drag?.pointer !== event.pointerId) return;
+      drag = undefined;
+      layout.classList.remove('resizing-panels');
+      persist();
+    };
+    handle.onkeydown = event => {
+      if (!measures) return;
+      const { width, min, max } = measures[part];
+      const step = event.shiftKey ? 40 : 12;
+      const next = { ArrowLeft: width - step, ArrowRight: width + step, Home: min, End: max }[event.key];
+      if (typeof next !== 'number') return;
+      event.preventDefault();
+      change(part, next);
+      persist(180);
+    };
+    handle.ondblclick = () => { delete widths[part]; render(); persist(); };
+  }
+
+  render();
+  new ResizeObserver(render).observe(layout);
+}
+
 await refresh();
+enablePanelResizing(state.panelSizes, widths => { void api('/api/host/layout', widths).catch(() => {}); });
 await newChat();
 $('new-chat').disabled = false;

@@ -30,6 +30,22 @@ function pluginCommand(message, plugins) {
   return { id: match.id, prompt: prompt || 'Open the plugin.' };
 }
 
+export async function renameChat(store, id, title) {
+  if (typeof id !== 'string' || !/^[\w-]{8,80}$/.test(id)) throw Error('Invalid chat ID.');
+  title = typeof title === 'string' ? title.trim() : '';
+  if (!title || title.length > 100) throw Error('Enter a chat name of 1 to 100 characters.');
+  return store.transaction(async tx => {
+    const index = await tx.get('host/chats') ?? [];
+    const entry = index.find(chat => chat.id === id);
+    const saved = await tx.get('host/chat/' + id);
+    if (!entry || !saved) throw Error('That chat is no longer in history.');
+    const chat = { ...entry, title };
+    await tx.put('host/chat/' + id, { ...saved, title, customTitle: true });
+    await tx.put('host/chats', index.map(item => item.id === id ? chat : item));
+    return chat;
+  });
+}
+
 export class HostChat {
   constructor({ store, plugins, profiles, recordings, fetcher = fetch }) { Object.assign(this, { store, plugins, profiles, recordings, fetcher }); }
   async send({ chatId, message, pluginIds, skillIds = [], uiContext = {}, profileId, mode = 'auto', callApp }, emit = () => {}) {
@@ -157,12 +173,15 @@ export class HostChat {
     if (!reply) throw Error('Stopped after ten model rounds. Completed local actions remain saved; review the plugin before continuing.');
     metrics.durationMs = Math.round(performance.now() - start);
     const messages = [...old.messages, { role: 'user', text: message }, { role: 'assistant', text: reply, query: metrics, events }];
-    const saved = { ...old, title: old.messages.length ? old.title : message.trim().slice(0, 70), items, messages, queryMode: mode, profileId: profile?.id ?? 'simulated', pluginIds, skillIds, uiContext: context, updatedAt: new Date().toISOString() };
-    await this.store.transaction(async tx => {
+    const saved = await this.store.transaction(async tx => {
+      const latest = await tx.get('host/chat/' + chatId) ?? old;
+      const title = latest.customTitle || latest.messages.length ? latest.title : message.trim().slice(0, 70);
+      const saved = { ...latest, title, items, messages, queryMode: mode, profileId: profile?.id ?? 'simulated', pluginIds, skillIds, uiContext: context, updatedAt: new Date().toISOString() };
       await tx.put('host/chat/' + chatId, saved);
       const index = await tx.get('host/chats') ?? [];
       await tx.put('host/chats', [{ id: chatId, title: saved.title, updatedAt: saved.updatedAt }, ...index.filter(c => c.id !== chatId)]);
       await tx.delete('host/pending/' + chatId);
+      return saved;
     });
     emit({ type: 'done', chatId, reply, query: metrics }); return saved;
   }

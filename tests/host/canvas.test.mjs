@@ -136,6 +136,54 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
 }
 
 const edge = process.env.PANNRUM_TEST_BROWSER ?? path.join(process.env['ProgramFiles(x86)'] ?? 'C:/Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe');
+test('a custom chat name and panel sizes persist when the desktop host restarts', { timeout: 45000 }, async t => {
+  const h = await harness(t);
+  const browser = await chromium.launch({ executablePath: edge, headless: true, chromiumSandbox: false });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
+  await page.goto(h.launch.url);
+  await page.getByRole('group', { name: 'Chats', exact: true }).getByRole('button', { name: 'New chat', exact: true }).click();
+  await page.getByRole('button', { name: 'Rename chat: New chat', exact: true }).click();
+  const name = page.getByRole('textbox', { name: 'Chat name' });
+  await name.fill('  Canvas notes  ');
+  await name.press('Enter');
+  const entry = page.locator('#history').getByRole('button', { name: 'Canvas notes', exact: true });
+  await entry.waitFor();
+  const message = page.getByRole('textbox', { name: 'Message' });
+  await message.fill('This first message should keep the custom title');
+  await message.press('Enter');
+  await page.waitForFunction(() => !document.getElementById('plugins-button').disabled);
+  assert.equal(await entry.getAttribute('aria-current'), 'true');
+
+  const sidebar = page.getByRole('separator', { name: 'Sidebar width' });
+  const chat = page.getByRole('separator', { name: 'Chat width' });
+  const pixels = async handle => Number(await handle.getAttribute('aria-valuenow'));
+  const initialSidebar = await pixels(sidebar);
+  const { x, y, width, height } = await sidebar.boundingBox();
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width / 2 + 72, y + height / 2, { steps: 4 });
+  const sidebarSaved = page.waitForResponse(response => response.url().endsWith('/api/host/layout') && response.ok());
+  await page.mouse.up();
+  await sidebarSaved;
+  assert.equal(await pixels(sidebar), initialSidebar + 72);
+  const initialChat = await pixels(chat);
+  const chatSaved = page.waitForResponse(response => response.url().endsWith('/api/host/layout') && response.ok());
+  await chat.press('ArrowRight');
+  await chatSaved;
+  assert.equal(await pixels(chat), initialChat + 12);
+
+  const stopped = once(h.child, 'exit');
+  h.child.stdin.end();
+  await stopped;
+  const restarted = await harness(t, {}, h.data);
+  await page.goto(restarted.launch.url);
+  await entry.click();
+  await page.getByRole('log').getByText('This first message should keep the custom title', { exact: true }).waitFor();
+  assert.equal(await pixels(sidebar), initialSidebar + 72);
+  assert.equal(await pixels(chat), initialChat + 12);
+});
+
 test('new chats clear the draft and deleted chats can be undone from the Recycle Bin', { timeout: 30000 }, async t => {
   const h = await harness(t);
   const browser = await chromium.launch({ executablePath: edge, headless: true, chromiumSandbox: false });

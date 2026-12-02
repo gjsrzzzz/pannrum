@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DiskKV } from '../disk.mjs';
 import { PluginManager } from './plugins.mjs';
-import { HostChat } from './chat.mjs';
+import { HostChat, renameChat } from './chat.mjs';
 import { ChatTrash } from './chat-trash.mjs';
 import { ChatWorkspaces } from './workspaces.mjs';
 import { AzureFoundry, azureEndpoint, subscriptionId } from './azure.mjs';
@@ -82,7 +82,15 @@ const server = http.createServer(async (req, res) => {
     if (!['GET', 'HEAD'].includes(req.method)) { init.body = Readable.toWeb(req); init.duplex = 'half'; }
     const request = new Request(url, init); checkOrigin(request);
     let response;
-    if (url.pathname === '/api/host/state') response = json({ plugins: plugins.list(), profiles: (await profiles()).map(publicProfile), environmentCredential: Boolean(openaiProfile), configCredential: Boolean(configuredKey), chats: await store.get('host/chats') ?? [], trash: (await trash.entries()).filter(chat => chat.expiresAt > Date.now()), mode: await store.get('host/mode') ?? 'auto' });
+    if (url.pathname === '/api/host/state') response = json({ plugins: plugins.list(), profiles: (await profiles()).map(publicProfile), environmentCredential: Boolean(openaiProfile), configCredential: Boolean(configuredKey), chats: await store.get('host/chats') ?? [], trash: (await trash.entries()).filter(chat => chat.expiresAt > Date.now()), mode: await store.get('host/mode') ?? 'auto', panelSizes: await store.get('host/panelSizes') });
+    else if (url.pathname === '/api/host/layout' && req.method === 'POST') {
+      const { sidebar, chat } = await readJson(request, 1000);
+      if ((sidebar !== undefined && (!Number.isFinite(sidebar) || sidebar < 0 || sidebar > 10000)) ||
+          (chat !== undefined && (!Number.isFinite(chat) || chat < 0 || chat > 1)))
+        throw new DomainError('panel_sizes', 'Invalid panel sizes.', 400);
+      await store.put('host/panelSizes', { sidebar, chat });
+      response = json({});
+    }
     else if (url.pathname === '/api/host/azure/subscriptions' && req.method === 'GET') response = json(await azure.subscriptions());
     else if (url.pathname === '/api/host/azure/resources' && req.method === 'GET')
       response = json(await azure.resources(url.searchParams.get('subscription')));
@@ -128,6 +136,9 @@ const server = http.createServer(async (req, res) => {
         await tx.put('host/chats', [entry, ...index]);
       });
       response = json({ chat: entry }, 201);
+    } else if (url.pathname === '/api/host/history/rename' && req.method === 'POST') {
+      const { id, title } = await readJson(request, 1000);
+      response = json({ chat: await renameChat(store, id, title) });
     } else if (url.pathname === '/api/host/history') {
       const id = url.searchParams.get('id'); if (!/^[\w-]{8,80}$/.test(id ?? '')) throw Error('Invalid chat ID.');
       if ((await trash.entries()).some(chat => chat.id === id)) throw Error('Restore this chat from the Recycle Bin first.');
