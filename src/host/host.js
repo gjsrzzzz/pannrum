@@ -292,7 +292,8 @@ function renderHistory() {
     rename.title = 'Rename chat';
     rename.setAttribute('aria-label', 'Rename chat: ' + chat.title);
     rename.onclick = () => openChatRename(chat);
-    remove.textContent = 'Delete';
+    remove.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6m4-6v6"/></svg>';
+    remove.title = 'Delete chat';
     remove.className = 'delete-chat';
     remove.setAttribute('aria-label', 'Delete chat: ' + chat.title);
     remove.onclick = guarded(() => deleteChat(chat));
