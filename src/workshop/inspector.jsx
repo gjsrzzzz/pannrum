@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { FlatButton } from './ribbon.jsx';
 import { Kind, maxSide, parseLayer } from './model.mjs';
 
 const display = (value, scale) => Math.round(value * scale * 10000) / 10000;
@@ -138,9 +139,9 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
         {toggle('Flip horizontally', 'FlipHorizontal', 'Photo')}
         {toggle('Flip vertically', 'FlipVertical', 'Photo')}
         <div className="button-wrap">
-          <button type="button" onClick={() => cutout(1)}>Oval</button>
-          <button type="button" aria-pressed={tracing} onClick={() => cutout(2)}>Trace</button>
-          <button type="button" onClick={() => cutout(0)}>Clear</button>
+          <FlatButton icon="ellipse" onClick={() => cutout(1)}>Oval</FlatButton>
+          <FlatButton icon="curve" aria-pressed={tracing} onClick={() => cutout(2)}>Trace</FlatButton>
+          <FlatButton icon="erase" onClick={() => cutout(0)}>Clear</FlatButton>
         </div>
       </details>
     </>}
@@ -151,9 +152,9 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
       {toggle('Export as slice', 'Slice', 'Web')}
     </details>
     {error && <p role="alert">{error}</p>}
-    <button type="button" className="accent apply" disabled={!Object.keys(draft).length}
-      onClick={event => { if (event.currentTarget.form.reportValidity()) submit(); }}>Apply changes</button>
-    {Object.keys(draft).length > 0 && <button type="button" onClick={() => { setDraft({}); setError(''); }}>Reset changes</button>}
+    <FlatButton icon="check" className="accent apply" disabled={!Object.keys(draft).length}
+      onClick={event => { if (event.currentTarget.form.reportValidity()) submit(); }}>Apply changes</FlatButton>
+    {Object.keys(draft).length > 0 && <FlatButton icon="undo" onClick={() => { setDraft({}); setError(''); }}>Reset changes</FlatButton>}
     {advanced}
   </form>;
 }

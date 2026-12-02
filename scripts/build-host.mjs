@@ -12,8 +12,8 @@ await Promise.all([fs.mkdir(hostPublic, { recursive: true }), fs.mkdir('dist', {
 const bundle = { bundle: true, minify: true, legalComments: 'eof' };
 const app = await build({ ...bundle, entryPoints: ['src/workshop/app.jsx'], write: false, platform: 'browser',
   format: 'iife', target: 'es2022', define: { 'process.env.NODE_ENV': '"production"' } });
-const template = await fs.readFile('src/workshop/index.html', 'utf8');
-const style = await fs.readFile('src/workshop/style.css', 'utf8');
+const template = (await fs.readFile('src/workshop/index.html', 'utf8')).replaceAll('\r\n', '\n');
+const style = (await fs.readFile('src/workshop/style.css', 'utf8')).replaceAll('\r\n', '\n');
 const script = app.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 const unversioned = template.replace('<!-- STYLE -->', () => '<style>' + style + '</style>')
   .replace('<!-- SCRIPT -->', () => '<script>' + script + '</script>');

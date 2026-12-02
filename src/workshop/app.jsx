@@ -13,7 +13,7 @@ import { resizeSelection, rotateSelection, selectionFrame, selectionHandles } fr
 import { dataUrl, printPage, webPage } from './output.mjs';
 import { CanvasOptions, Choice, ColorPalette, Dialog, EditorMenu, EffectControls, MaskControls, OutputPreview, useDialogFocus } from './panels.jsx';
 import { LayerThumbnail, PictureThumbnail } from './thumbnail.jsx';
-import { CommandButton, Ribbon, RibbonIcon, ToolbarButton } from './ribbon.jsx';
+import { CommandButton, FlatButton, Ribbon, RibbonIcon, ToolbarButton } from './ribbon.jsx';
 import { applyPreset, applyScheme, presets } from './presets.mjs';
 import { ExampleCatalog, OpenPictures, PresetCatalog, StockCatalog, VisualBrowser } from './catalog.jsx';
 import { followEdges } from './pixels.mjs';
@@ -55,6 +55,8 @@ function Ruler({ pixels, css, origin, units, dpi, vertical }) {
 }
 const initialDefaults = { Units: 'px', Resolution: 96, Width: 1200, Height: 800, Background: '#FFFFFF',
   HighContrast: false, ShowTools: true, Quality: .92 };
+const blankWithDefaults = ({ Width, Height, Background, Units, Resolution }) =>
+  ({ ...blank(Width, Height, Background), Units, Resolution });
 const embeddedImage = /^data:(image\/(?:png|jpeg|gif|webp|svg\+xml))(?:;charset=[\w-]+)?(;base64)?,([\s\S]*)$/i;
 
 function FileDialog({ mode, project, filename, close, apply, busy, hasSelection, defaultQuality, preset }) {
@@ -116,8 +118,8 @@ function FileDialog({ mode, project, filename, close, apply, busy, hasSelection,
             {number('Crop top (px)', top, setTop, -maxSide, maxSide)}</>}
         </div>
         <div className="button-wrap"><Property label="Lock proportions" type="checkbox" value={lock} onChange={setLock} />
-          <button type="button" onClick={() => { setWidth(height); setHeight(width); }}>Swap orientation</button>
-          <button type="button" onClick={() => { setWidth(project.Width); setHeight(project.Height); setUnits(project.Units); setDpi(project.Resolution); setLeft(0); setTop(0); }}>Reset</button></div>
+          <FlatButton icon="rotate" onClick={() => { setWidth(height); setHeight(width); }}>Swap orientation</FlatButton>
+          <FlatButton icon="undo" onClick={() => { setWidth(project.Width); setHeight(project.Height); setUnits(project.Units); setDpi(project.Resolution); setLeft(0); setTop(0); }}>Reset</FlatButton></div>
         <Property label="Background (hex)" value={background} onChange={setBackground} required maxLength={9} />
       </> : <>
         <Property label="File name" value={name} onChange={setName} required maxLength={120} />
@@ -143,11 +145,11 @@ function FileDialog({ mode, project, filename, close, apply, busy, hasSelection,
         </>}
       </>}
       <div className="dialog-actions">
-        <button type="button" disabled={busy} onClick={close}>Cancel</button>
-        <button className="accent" disabled={busy} type="button"
+        <FlatButton icon="close" disabled={busy} onClick={close}>Cancel</FlatButton>
+        <FlatButton icon={exporting ? 'output' : sizes ? 'check' : 'save'} className="accent" disabled={busy}
           onClick={event => { if (event.currentTarget.form.reportValidity()) submit(); }}>
           {sizes ? 'Apply' : mode === 'Export image' ? 'Export' : 'Save'}
-        </button>
+        </FlatButton>
       </div>
     </form>
   </div>;
@@ -155,17 +157,20 @@ function FileDialog({ mode, project, filename, close, apply, busy, hasSelection,
 
 function Workshop() {
   const nextId = useRef(1);
-  const [documents, setDocuments] = useState(() => [makeDocument(0, examples[0].create(), examples[0].id)]);
+  const [defaults, setDefaults] = useState(() => {
+    try { return { ...initialDefaults, ...JSON.parse(localStorage.getItem('canvas-workshop-defaults') || '{}') }; }
+    catch { return initialDefaults; }
+  });
+  const [documents, setDocuments] = useState(() => {
+    try { return [makeDocument(0, blankWithDefaults(defaults), 'untitled')]; }
+    catch { return [makeDocument(0, blankWithDefaults(initialDefaults), 'untitled')]; }
+  });
   const [activeId, setActiveId] = useState(0);
   const active = documents.find(item => item.id === activeId) ?? documents[0];
   const { history, name: filename } = active;
   const updateActive = modify => setDocuments(items => items.map(item => item.id === active.id ? modify(item) : item));
   const setHistory = update => updateActive(item => ({ ...item, history: typeof update === 'function' ? update(item.history) : update }));
-  const [defaults, setDefaults] = useState(() => {
-    try { return { ...initialDefaults, ...JSON.parse(localStorage.getItem('canvas-workshop-defaults') || '{}') }; }
-    catch { return initialDefaults; }
-  });
-  const [status, setStatus] = useState('Move a layer, or drop a photo onto the canvas.');
+  const [status, setStatus] = useState('Add an object, drop a photo, or open a picture.');
   const [error, setError] = useState('');
   const [mode, setMode] = useState('inline');
   const [canFullscreen, setCanFullscreen] = useState(false);
@@ -193,6 +198,7 @@ function Workshop() {
   const [dialog, setDialog] = useState('');
   const [layerDraft, setLayerDraft] = useState('');
   const [layerNaming, setLayerNaming] = useState(null);
+  const [moveOnCreate, setMoveOnCreate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [inspectorRevision, setInspectorRevision] = useState(0);
   const [connected, setConnected] = useState(false);
@@ -288,7 +294,10 @@ function Workshop() {
     const id = nextId.current++;
     const document = makeDocument(id, next, name);
     if (unsaved) document.saved = null;
-    setDocuments(items => [...items, document]);
+    setDocuments(items => {
+      const untouched = active.name === 'untitled' && active.saved === project && !layers.length && !history.before.length;
+      return [...(untouched ? items.filter(item => item.id !== active.id) : items), document];
+    });
     activate(id);
   }
   function activate(id) {
@@ -305,8 +314,7 @@ function Workshop() {
     const rest = documents.filter(item => item.id !== active.id);
     if (!rest.length) {
       const id = nextId.current++;
-      rest.push(makeDocument(id, { ...blank(defaults.Width, defaults.Height, defaults.Background),
-        Units: defaults.Units, Resolution: defaults.Resolution }, 'untitled'));
+      rest.push(makeDocument(id, blankWithDefaults(defaults), 'untitled'));
     }
     setDocuments(rest);
     setActiveId(rest.at(-1).id);
@@ -391,13 +399,14 @@ function Workshop() {
     [next[from], next[from + offset]] = [next[from + offset], next[from]];
     commit({ ...project, NamedLayers: next });
   }
-  function nameLayer(id = null) {
+  function nameLayer(id = null, moveSelection = false) {
     const existing = project.NamedLayers.find(item => item.Id === id);
     let number = project.NamedLayers.length + 1;
     while (project.NamedLayers.some(item => item.Name.toLowerCase() === ('Layer ' + number).toLowerCase())) number++;
     setLayerDraft(existing?.Name ?? 'Layer ' + number);
     setLayerNaming(id);
-    beginDialog(existing ? 'Rename Layer' : 'New Layer');
+    setMoveOnCreate(moveSelection);
+    beginDialog(existing ? 'Rename Layer' : moveSelection ? 'Move to New Layer' : 'New Layer');
   }
   function saveLayerName() {
     const Name = layerDraft.trim();
@@ -409,7 +418,10 @@ function Workshop() {
     else {
       if (project.NamedLayers.length >= maxNamedLayers) return;
       const Id = crypto.randomUUID();
-      commit({ ...project, NamedLayers: [...project.NamedLayers, { Id, Name, Visible: true, Locked: false }] }, -1, [], Id);
+      const Layers = moveOnCreate ? layers.map((item, index) => selection.includes(index) ? { ...item, LayerId: Id } : item) : layers;
+      commit({ ...project, Layers, NamedLayers: [...project.NamedLayers, { Id, Name, Visible: true, Locked: false }] },
+        moveOnCreate ? selected : -1, moveOnCreate ? selection : [], Id);
+      if (moveOnCreate) setStatus('Moved the selection to ' + Name + '.');
       setTool('Move');
     }
     closeDialog();
@@ -1525,8 +1537,8 @@ function Workshop() {
         <ToolbarButton command={command('Zoom out', 'zoomOut', () => setZoom(clamp(scale / 1.25, .01, 2)))} />
         <output>{Math.round(scale * 100)}%</output>
         <ToolbarButton command={command('Zoom in', 'zoomIn', () => setZoom(clamp(scale * 1.25, .01, 2)))} />
-        <button type="button" onClick={() => setZoom(null)}>Fit artwork</button>
-        <button type="button" onClick={() => zoomTo(true)} disabled={!selection.length}>Fit selection</button>
+        <FlatButton icon="fit" onClick={() => setZoom(null)}>Fit artwork</FlatButton>
+        <FlatButton icon="region" onClick={() => zoomTo(true)} disabled={!selection.length}>Fit selection</FlatButton>
         <ToolbarButton command={command('Close navigator', 'close', () => setNavigator(false))} />
       </div>}
       {visibleTools.formatting && <div className="formatting-toolbar" role="group" aria-label="Formatting toolbar">
@@ -1565,20 +1577,29 @@ function Workshop() {
           <ToolbarButton command={command('New Layer', 'add', () => nameLayer(),
             project.NamedLayers.length >= maxNamedLayers ? 'This picture has reached its layer limit.' : '')} disabled={busy} />
         </div>
-        <div className="add-tools">
-          <button onClick={() => photoInput.current.click()} disabled={busy || !!layerLimit}>＋ Photo</button>
-          <button onClick={() => addKind(Kind.Text)} disabled={busy || !!layerLimit}>＋ Text</button>
-          <select aria-label="Add shape" value="" disabled={busy || !!layerLimit}
-            onChange={e => { if (e.target.value !== '') addKind(Number(e.target.value)); }}>
-            <option value="">＋ Shape</option>
-            {kinds.map(kind => <option key={kind} value={kind}>{kindNames[kind]}</option>)}
-          </select>
+        <div className="add-tools" role="group" aria-label="Add artwork">
+          <ToolbarButton command={command('Add photo', 'addPhoto', () => photoInput.current.click(), layerLimit)} disabled={busy} />
+          <ToolbarButton command={{ ...textCommand, label: 'Add text', icon: 'addText' }} disabled={busy} />
+          <EditorMenu name="Add shape" icon={<RibbonIcon name="shape" />} disabled={busy || !!layerLimit}>
+            {shapes.map(item => <CommandButton key={item.label} command={item} />)}
+          </EditorMenu>
+          <EditorMenu name="Stock artwork" icon={<RibbonIcon name="gallery" />} disabled={busy || !!layerLimit}>
+            {Object.keys(stock).map(name => <CommandButton key={name} command={{
+              ...command(name, 'gallery', () => addStock(name)), preview: 'data:image/svg+xml;base64,' + svgBytes(stock[name])
+            }} />)}
+          </EditorMenu>
         </div>
-        <EditorMenu name="Stock artwork" disabled={busy || !!layerLimit}>
-          {Object.keys(stock).map(name => <CommandButton key={name} command={{
-            ...command(name, 'gallery', () => addStock(name)), preview: 'data:image/svg+xml;base64,' + svgBytes(stock[name])
-          }} />)}
-        </EditorMenu>
+        <label className="field move-to-layer">Move selection to layer
+          <select value="" disabled={busy || !layer} onChange={event => {
+            if (event.target.value === '@new') nameLayer(null, true);
+            else moveObjectsToLayer(event.target.value);
+          }}>
+            <option value="" disabled>{layer ? 'Choose destination' : 'Select objects first'}</option>
+            {project.NamedLayers.slice().reverse().filter(item => usableLayer(item) && selection.some(index => layers[index].LayerId !== item.Id))
+              .map(item => <option key={item.Id} value={item.Id}>{item.Name}</option>)}
+            {project.NamedLayers.length < maxNamedLayers && <option value="@new">New layer…</option>}
+          </select>
+        </label>
         <div className="layer-stack">
           {project.NamedLayers.map((item, index) => ({ item, index })).reverse().map(({ item: container, index: layerIndex }) => {
             const objects = layers.map((item, index) => ({ item, index })).filter(({ item }) => item.LayerId === container.Id).reverse();
@@ -1592,8 +1613,8 @@ function Workshop() {
                 objectDrag.current = null;
                 moveObjectsToLayer(container.Id, indices, primary);
               }}>
-                <button type="button" className="named-layer-name" title={container.Name} aria-pressed={activeLayer.Id === container.Id}
-                  disabled={busy} onClick={() => { selectIndices([], -1, container.Id); setTool('Move'); }}>{container.Name}</button>
+                <FlatButton icon="arrange" className="named-layer-name" title={container.Name} aria-pressed={activeLayer.Id === container.Id}
+                  disabled={busy} onClick={() => { selectIndices([], -1, container.Id); setTool('Move'); }}><span>{container.Name}</span></FlatButton>
                 <ToolbarButton command={command((container.Visible ? 'Hide ' : 'Show ') + container.Name,
                   container.Visible ? 'eye' : 'eyeOff', () => updateNamedLayer(container.Id, { Visible: !container.Visible }))} disabled={busy} />
                 <ToolbarButton command={command((container.Locked ? 'Unlock ' : 'Lock ') + container.Name,
@@ -1619,7 +1640,8 @@ function Workshop() {
               title={item.Group ? 'Grouped object. Alt-click to edit this object on its own.' : 'Select object. Drag to change stacking order or layer.'}
               onClick={event => select(index, event.shiftKey || event.ctrlKey || event.metaKey, event.altKey)}
               onDragStart={event => {
-                objectDrag.current = { primary: index, indices: objectIndices(index, event.altKey) };
+                objectDrag.current = { primary: index, indices: !event.altKey && selection.includes(index) ?
+                  selection : objectIndices(index, event.altKey) };
                 event.dataTransfer.effectAllowed = 'move';
                 event.dataTransfer.setData('application/x-canvas-workshop-object', String(index));
               }} onDragEnd={() => { objectDrag.current = null; }}>
@@ -1633,18 +1655,11 @@ function Workshop() {
           })}
         </div>
         {!layers.length && <p className="panel-empty">Add a photo, text, or a shape.</p>}
-        {project.NamedLayers.length > 1 && <label className="field move-to-layer">Move selection to layer
-          <select value="" disabled={busy || !layer} onChange={event => moveObjectsToLayer(event.target.value)}>
-            <option value="" disabled>Choose layer</option>
-            {project.NamedLayers.slice().reverse().filter(item => usableLayer(item) && selection.some(index => layers[index].LayerId !== item.Id))
-              .map(item => <option key={item.Id} value={item.Id}>{item.Name}</option>)}
-          </select>
-        </label>}
-        <div className="layer-actions">
-          <button onClick={() => reorder(1)} disabled={!layer || selected === layers.length - 1 || busy}>Raise</button>
-          <button onClick={() => reorder(-1)} disabled={selected <= 0 || busy}>Lower</button>
-          <button onClick={duplicate} disabled={!layer || layers.length >= maxLayers || busy}>Duplicate</button>
-          <button onClick={removeLayer} disabled={!layer || busy}>Delete</button>
+        <div className="layer-actions" role="group" aria-label="Object actions">
+          <ToolbarButton command={command('Raise', 'arrange', () => reorder(1))} disabled={!layer || selected === layers.length - 1 || busy} />
+          <ToolbarButton command={command('Lower', 'arrange', () => reorder(-1))} disabled={selected <= 0 || busy} />
+          <ToolbarButton command={command('Duplicate', 'clone', duplicate)} disabled={!layer || layers.length >= maxLayers || busy} />
+          <ToolbarButton command={command('Delete', 'erase', removeLayer)} disabled={!layer || busy} />
         </div>
       </aside>
       <section className={'stage tool-' + tool.toLowerCase().replaceAll(' ', '-') +
@@ -1669,8 +1684,8 @@ function Workshop() {
         <div className="panel-head"><h2>Object properties</h2></div>
         <Inspector key={active.id + '/' + selected + '/' + inspectorRevision} layer={layer} apply={changeLayer} cutout={changeCutout} tracing={tool === 'Trace'}
           advanced={layer && <>
-            <div className="button-wrap"><button type="button" onClick={() => { setSolidPalette(false); beginDialog('Palette'); }}>Palette</button>
-              {layer.Kind !== Kind.Image && <EditorMenu name="Fill with stock">
+            <div className="button-wrap"><ToolbarButton command={command('Palette', 'palette', () => { setSolidPalette(false); beginDialog('Palette'); })} />
+              {layer.Kind !== Kind.Image && <EditorMenu name="Fill with stock" icon={<RibbonIcon name="fill" />}>
                 {Object.keys(stock).map(name => <CommandButton key={name} command={{
                   ...command(name, 'gallery', () => changeLayer({ ...layer,
                     Appearance: { ...layer.Appearance, Pattern: 'image', PatternImage: svgBytes(stock[name]), PatternPng: null } })),
@@ -1692,12 +1707,12 @@ function Workshop() {
           </>} />
       </aside>
       <div className="panel-tabs" role="group" aria-label="Editor panels">
-        {['Layers', 'Properties'].map(name => <button key={name} aria-pressed={panel === name}
-          onClick={() => setPanel(name)}>{name}</button>)}
+        {['Layers', 'Properties'].map(name => <FlatButton key={name} icon={name === 'Layers' ? 'arrange' : 'settings'} aria-pressed={panel === name}
+          onClick={() => setPanel(name)}>{name}</FlatButton>)}
       </div>
     </div>
     <footer className="statusbar">
-      <button onClick={() => beginDialog('Canvas size and crop')} disabled={busy}>Canvas size and crop</button>
+      <FlatButton icon="crop" onClick={() => beginDialog('Canvas size and crop')} disabled={busy}>Canvas size and crop</FlatButton>
       <span role={error && !dialog ? 'alert' : 'status'}>{dialog ? status : (error || status)}</span>
       {cursor && <span className="cursor-readout">{Math.round(cursor.X)}, {Math.round(cursor.Y)} px</span>}
       {layer && <span className="cursor-readout">{Math.round(layer.Width)} × {Math.round(layer.Height)}</span>}
@@ -1737,7 +1752,7 @@ function Workshop() {
           <RibbonIcon name="retouch" />{name}
         </button>)}</div>
       <Property label="Image data URL" value={sourceUrl} onChange={setSourceUrl} />
-      <button className="accent" disabled={!sourceUrl.trim() || busy} onClick={() => importWebImage()}>Open web image</button>
+      <FlatButton icon="open" className="accent" disabled={!sourceUrl.trim() || busy} onClick={() => importWebImage()}>Open web image</FlatButton>
     </Dialog>}
     {dialog === 'Save for Use In' && <Dialog title={dialog} close={closeDialog}>
       <CommandButton command={command('Web page with links', 'web', () => openExport('html'))} />
@@ -1753,9 +1768,9 @@ function Workshop() {
     {dialog === 'Effect Presets' && <Dialog title={dialog} close={closeDialog}>
       <p>Load a Canvas Workshop effects JSON file to apply a saved effect stack to the selected object. Windows DLL plug-ins require a native Windows editor.</p>
       <label className="field">Import effect preset<input type="file" accept=".json" disabled={!layer || busy} onChange={importEffectPreset} /></label>
-      <button type="button" disabled={!layer || busy} onClick={() => run(() => deliver(new Blob([JSON.stringify({
+      <FlatButton icon="save" disabled={!layer || busy} onClick={() => run(() => deliver(new Blob([JSON.stringify({
         format: 'canvas-workshop-effects', effects: layer.Effects
-      })], { type: 'application/json' }), 'workshop-effects.json'))}>Save effect preset</button>
+      })], { type: 'application/json' }), 'workshop-effects.json'))}>Save effect preset</FlatButton>
     </Dialog>}
     {['Tile pictures','Cascade pictures'].includes(dialog) && <OpenPictures title={dialog} documents={documents}
       close={closeDialog} choose={id => { activate(id); closeDialog(); }} />}
@@ -1777,7 +1792,7 @@ function Workshop() {
         <li>Select an image object and use Crop &amp; size → Cut Out. Draw the mask and choose where the copy goes.</li>
         <li>Save the project and use Output → Save for Use In to create a finished image.</li>
       </ol>
-      <button className="accent" onClick={() => { openExample(examples[1]); closeDialog(); }}>Open Coastal Field Day</button>
+      <FlatButton icon="open" className="accent" onClick={() => { openExample(examples[1]); closeDialog(); }}>Open Coastal Field Day</FlatButton>
     </Dialog>}
     {dialog === 'About Canvas Workshop' && <Dialog title={dialog} close={closeDialog}>
       <p>Canvas Workshop is Pannrum’s local layer-based graphics editor. Card revision {cardRevision}.</p>
@@ -1788,10 +1803,10 @@ function Workshop() {
         .map(([key, label]) => <Property key={key} type="checkbox" label={label} value={visibleTools[key]}
           onChange={value => setVisibleTools(current => ({ ...current, [key]: value }))} />)}
     </Dialog>}
-    {['New Layer','Rename Layer'].includes(dialog) && <Dialog title={dialog} close={closeDialog}>
+    {['New Layer','Rename Layer','Move to New Layer'].includes(dialog) && <Dialog title={dialog} close={closeDialog}>
       <form onSubmit={event => event.preventDefault()} onKeyDown={event => submitOnEnter(event, saveLayerName)}>
         <Property label="Layer name" value={layerDraft} onChange={setLayerDraft} required maxLength={100} />
-        <button type="button" className="accent" onClick={saveLayerName}>Save Layer</button>
+        <FlatButton icon="check" className="accent" onClick={saveLayerName}>Save Layer</FlatButton>
       </form>
     </Dialog>}
     {['Preferences','Background and guides','Picture properties'].includes(dialog) && <CanvasOptions key={dialog}
@@ -1806,8 +1821,8 @@ function Workshop() {
         setSampleColor(''); setSolidPalette(false); closeDialog();
       }} />}
     {dialog === 'Close picture' && <Dialog title={dialog} close={closeDialog}><p>Save changes to {filename} before closing?</p>
-      <div className="dialog-actions"><button onClick={closeDocument}>Discard changes</button>
-        <button className="accent" onClick={() => beginDialog('Save and close')}>Save changes</button></div></Dialog>}
+      <div className="dialog-actions"><FlatButton icon="erase" onClick={closeDocument}>Discard changes</FlatButton>
+        <FlatButton icon="save" className="accent" onClick={() => beginDialog('Save and close')}>Save changes</FlatButton></div></Dialog>}
     {dialog === 'Output preview' && output && <OutputPreview output={output} close={closeDialog}
       deliver={(blob, name) => run(() => deliver(blob, name))} />}
     {dialog === 'Copy output' && transfer && <Dialog title={dialog} close={() => { setTransfer(null); closeDialog(); }}>
@@ -1816,17 +1831,17 @@ function Workshop() {
     </Dialog>}
     {dialog === 'Paste project data' && <Dialog title={dialog} close={closeDialog}>
       <label className="field">Canvas Workshop JSON<textarea value={transferInput} onChange={event => setTransferInput(event.target.value)} /></label>
-      <button className="accent" onClick={() => run(async () => {
+      <FlatButton icon="paste" className="accent" onClick={() => run(async () => {
         const project = await readProject(new File([transferInput], 'imported.canvaswork', { type: 'application/json' }));
         replace(project, 'imported'); setTransferInput(''); setDialog('');
-      })}>Open pasted project</button>
+      })}>Open pasted project</FlatButton>
     </Dialog>}
     {dialog === 'Find open pictures' && <Dialog title={dialog} close={closeDialog}>
       <Property label="Name or picture metadata" value={query} onChange={setQuery} />
-      <div className="button-wrap">{savedSearches.map(search => <button key={search} onClick={() => setQuery(search)}>{search}</button>)}</div>
-      <button disabled={!query.trim()} onClick={() => setSavedSearches([...new Set([query.trim(), ...savedSearches])].slice(0, 12))}>Remember search</button>
+      <div className="button-wrap">{savedSearches.map(search => <FlatButton icon="search" key={search} onClick={() => setQuery(search)}>{search}</FlatButton>)}</div>
+      <FlatButton icon="save" disabled={!query.trim()} onClick={() => setSavedSearches([...new Set([query.trim(), ...savedSearches])].slice(0, 12))}>Remember search</FlatButton>
       {documents.filter(item => (item.name + ' ' + JSON.stringify(item.history.current.project.Metadata)).toLowerCase().includes(query.trim().toLowerCase()))
-        .map(item => <button key={item.id} onClick={() => { activate(item.id); closeDialog(); }}>{item.name}</button>)}
+        .map(item => <FlatButton icon="file" key={item.id} onClick={() => { activate(item.id); closeDialog(); }}>{item.name}</FlatButton>)}
     </Dialog>}
     {dialog === 'Print layout' && <Dialog title={dialog} close={closeDialog}>
       <Choice label="Orientation" value={print.orientation} change={v => setPrint(p => ({ ...p, orientation: v }))} options={['portrait','landscape']} />
@@ -1835,7 +1850,7 @@ function Workshop() {
         <Property key={key} label={key} type="number" value={print[key]} min={min} max={max}
           onChange={v => setPrint(p => ({ ...p, [key]: clamp(Math.round(+v), min, max) }))} />)}
       <Property label="Crop marks" type="checkbox" value={print.marks} onChange={v => setPrint(p => ({ ...p, marks: v }))} />
-      <button className="accent" onClick={() => previewOutput('print', print)}>Preview printable layout</button>
+      <FlatButton icon="pagePreview" className="accent" onClick={() => previewOutput('print', print)}>Preview printable layout</FlatButton>
     </Dialog>}
     {dialog === 'Format support' && <Dialog title={dialog} close={closeDialog}>
       <p>Editable projects use .canvaswork. Import uses the browser decoders for PNG, JPEG, WebP, GIF first frame, BMP, ICO and AVIF. SVG import preserves supported local vector markup as an image layer.</p>
@@ -1851,8 +1866,8 @@ function Workshop() {
     </Dialog>}
     {dialog === 'History' && <Dialog title={dialog} close={closeDialog}>
       <p>{history.before.length} earlier edits · {history.after.length} later edits</p>
-      <div className="button-wrap"><button disabled={!history.before.length} onClick={() => travel('before')}>Undo edit</button>
-        <button disabled={!history.after.length} onClick={() => travel('after')}>Redo edit</button></div>
+      <div className="button-wrap"><FlatButton icon="undo" disabled={!history.before.length} onClick={() => travel('before')}>Undo edit</FlatButton>
+        <FlatButton icon="redo" disabled={!history.after.length} onClick={() => travel('after')}>Redo edit</FlatButton></div>
     </Dialog>}
     {dialog && error && <div className="dialog-error" role="alert">{error}</div>}
   </main>;

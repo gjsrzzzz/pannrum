@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Property } from './inspector.jsx';
 import { effectNames, maxSide } from './model.mjs';
 import { stock } from './examples.mjs';
+import { FlatButton } from './ribbon.jsx';
 
 export function EditorMenu({ name, children, disabled, icon }) {
   const [open, setOpen] = useState(false);
@@ -19,7 +20,7 @@ export function EditorMenu({ name, children, disabled, icon }) {
 export function Dialog({ title, children, close }) {
   const focus = useDialogFocus();
   return <div className="dialog-backdrop"><section {...focus} className="file-dialog" aria-modal="true" role="dialog" aria-label={title}>
-    <h2>{title}</h2>{children}<button type="button" onClick={close}>Close</button>
+    <h2>{title}</h2>{children}<FlatButton icon="close" onClick={close}>Close</FlatButton>
   </section></div>;
 }
 export function useDialogFocus() {
@@ -73,15 +74,15 @@ export function CanvasOptions({ mode, project, defaults, close, save, fit, showG
       <Property label="Show grid" type="checkbox" value={showGrid} onChange={setGrid} />
       <Property label="Snap to grid and guides" type="checkbox" value={snap} onChange={setSnap} />
       <Property label="Grid interval (px)" type="number" value={gridSize} min="4" max="512" onChange={v => setGridSize(Math.min(512, Math.max(4, +v)))} />
-      <div className="button-wrap"><button onClick={() => fit(false)}>Fit background to content</button>
-        <button onClick={() => fit(true)}>Fit background to selection</button></div>
+      <div className="button-wrap"><FlatButton icon="fit" onClick={() => fit(false)}>Fit background to content</FlatButton>
+        <FlatButton icon="region" onClick={() => fit(true)}>Fit background to selection</FlatButton></div>
     </>}
     {mode === 'Picture properties' && <>
       {['Title','Author','Keywords','Comments'].map(key => <Property key={key} label={key} value={draft.Metadata[key]}
         onChange={v => set('Metadata', { ...draft.Metadata, [key]: v })} />)}
       <label className="field">Custom properties (one key=value per line)<textarea value={custom} onChange={e => setCustom(e.target.value)} /></label>
     </>}
-    <button type="button" className="accent" onClick={() => save(draft, guides, custom)}>Apply</button>
+    <FlatButton icon="check" className="accent" onClick={() => save(draft, guides, custom)}>Apply</FlatButton>
   </Dialog>;
 }
 
@@ -101,13 +102,13 @@ export function EffectControls({ layer, preview, commit, remove, copy, paste, ap
       <Property label="Lighting" type="number" min="0" max="1" step=".05" value={draft.Light} onChange={v => set('Light', +v)} />
     </div>
     <div className="button-wrap">
-      <button type="button" disabled={layer.Effects.length >= 12} onClick={() => preview(draft)}>Preview effect</button>
-      <button type="button" disabled={layer.Effects.length >= 12} onClick={() => commit(draft)}>Lock effect</button>
-      <button type="button" onClick={() => preview(null)}>Clear preview</button>
-      <button type="button" onClick={copy}>Copy effects</button><button type="button" onClick={paste}>Paste effects</button>
-      <button type="button" onClick={applyStyle}>Apply raised style</button>
+      <FlatButton icon="eye" disabled={layer.Effects.length >= 12} onClick={() => preview(draft)}>Preview effect</FlatButton>
+      <FlatButton icon="lock" disabled={layer.Effects.length >= 12} onClick={() => commit(draft)}>Lock effect</FlatButton>
+      <FlatButton icon="eyeOff" onClick={() => preview(null)}>Clear preview</FlatButton>
+      <FlatButton icon="clone" onClick={copy}>Copy effects</FlatButton><FlatButton icon="paste" onClick={paste}>Paste effects</FlatButton>
+      <FlatButton icon="depth" onClick={applyStyle}>Apply raised style</FlatButton>
     </div>
-    {layer.Effects.map((effect, i) => <button type="button" key={i} onClick={() => remove(i)}>Remove {effect.Name} {i + 1}</button>)}
+    {layer.Effects.map((effect, i) => <FlatButton icon="erase" key={i} onClick={() => remove(i)}>Remove {effect.Name} {i + 1}</FlatButton>)}
   </details>;
 }
 
@@ -123,8 +124,8 @@ export function MaskControls({ mask, setMask, repair, setRepair, start, clear, a
       <Choice label="Cutout destination" value={mask.target} change={v => set('target', v)}
         options={[['copy','In this project'],['new','New project'],['clipboard','Editor clipboard']]} />
       <Property label="Combine with previous masks" type="checkbox" value={mask.combine} onChange={v => set('combine', v)} />
-      <div className="button-wrap"><button type="button" onClick={() => start('Mask')}>Draw mask</button>
-        <button type="button" onClick={() => clear('mask')}>Clear masks</button></div>
+      <div className="button-wrap"><FlatButton icon="region" onClick={() => start('Mask')}>Draw mask</FlatButton>
+        <FlatButton icon="erase" onClick={() => clear('mask')}>Clear masks</FlatButton></div>
     </details>
     <details data-section="repair"><summary>Local photo repair</summary>
       <Choice label="Repair brush" value={repair.mode} change={v => tune('mode', v)}
@@ -136,11 +137,11 @@ export function MaskControls({ mask, setMask, repair, setRepair, start, clear, a
         <Property label="Match across the image" type="checkbox" value={repair.global} onChange={v => tune('global', v)} />
         <Property label="Keep matching color" type="checkbox" value={repair.invert} onChange={v => tune('invert', v)} />
       </>}
-      <div className="button-wrap"><button type="button" onClick={() => start('Repair')}>Use repair brush</button>
-        <button type="button" onClick={() => clear('last')}>Undo last repair</button>
-        <button type="button" onClick={() => clear('all')}>Reset repair</button>
-        <button type="button" onClick={auto}>Auto tone</button>
-        <button type="button" onClick={replace}>Replace source</button></div>
+      <div className="button-wrap"><FlatButton icon="brush" onClick={() => start('Repair')}>Use repair brush</FlatButton>
+        <FlatButton icon="undo" onClick={() => clear('last')}>Undo last repair</FlatButton>
+        <FlatButton icon="erase" onClick={() => clear('all')}>Reset repair</FlatButton>
+        <FlatButton icon="effects" onClick={auto}>Auto tone</FlatButton>
+        <FlatButton icon="open" onClick={replace}>Replace source</FlatButton></div>
     </details>
   </>;
 }
@@ -173,9 +174,9 @@ export function ColorPalette({ sample, value, apply, close }) {
     <div className="field-grid">{['Hue','Saturation','Value'].map((name, i) => <Property key={name} label={name}
       type="number" min="0" max={i === 0 ? 359 : 100} value={Math.round(hsv[i])} onChange={v => hsvChange(i, v)} />)}</div>
     <div className="button-wrap">
-      <button type="button" onClick={sample}>Sample canvas</button>
-      <button type="button" onClick={() => setColor(toHex(rgb.map(item => 51 * Math.round(item / 51))))}>Nearest web-safe</button>
-      <button type="button" onClick={() => setPalette([...new Set([...palette, color])].slice(-24))}>Add swatch</button>
+      <FlatButton icon="tint" onClick={sample}>Sample canvas</FlatButton>
+      <FlatButton icon="palette" onClick={() => setColor(toHex(rgb.map(item => 51 * Math.round(item / 51))))}>Nearest web-safe</FlatButton>
+      <FlatButton icon="add" onClick={() => setPalette([...new Set([...palette, color])].slice(-24))}>Add swatch</FlatButton>
     </div>
     <label className="field">Import palette (JSON)<input type="file" accept=".json" onChange={async e => {
       try {
@@ -189,26 +190,26 @@ export function ColorPalette({ sample, value, apply, close }) {
     }} /></label>
     {error && <p role="alert">{error}</p>}
     <a download="workshop-palette.json" href={'data:application/json,' + encodeURIComponent(JSON.stringify(palette))}>Download palette</a>
-    <button type="button" className="accent" onClick={() => {
+    <FlatButton icon="check" className="accent" onClick={() => {
       const next = [color, ...recent.filter(item => item !== color)].slice(0, 8);
       setRecent(next);
       sessionColors = next;
       try { localStorage.setItem('workshop-colors', JSON.stringify(next)); } catch {}
       apply(color);
-    }}>Apply colour</button>
+    }}>Apply colour</FlatButton>
   </Dialog>;
 }
 
 export function OutputPreview({ output, close, deliver }) {
   const [view, setView] = useState('preview');
   return <Dialog title={output.kind === 'batch' ? 'Batch output' : 'Output preview'} close={close}>
-    {output.kind === 'batch' ? <ul>{output.files.map(file => <li key={file.name}><button type="button"
-      onClick={() => deliver(file.blob, file.name)}>{file.name}</button></li>)}</ul> : <>
+    {output.kind === 'batch' ? <ul>{output.files.map(file => <li key={file.name}><FlatButton icon="output"
+      onClick={() => deliver(file.blob, file.name)}>{file.name}</FlatButton></li>)}</ul> : <>
       {view === 'preview' ? <iframe title="Rendered output" sandbox="" srcDoc={output.html} /> :
         <textarea aria-label="Output HTML" readOnly value={output.html} />}
-      <button type="button" onClick={() => setView(view === 'preview' ? 'source' : 'preview')}>
-        {view === 'preview' ? 'Show HTML source' : 'Show preview'}</button>
-      <button type="button" onClick={() => deliver(new Blob([output.html], { type: 'text/html' }), output.name + '.html')}>Download HTML</button>
+      <FlatButton icon={view === 'preview' ? 'file' : 'eye'} onClick={() => setView(view === 'preview' ? 'source' : 'preview')}>
+        {view === 'preview' ? 'Show HTML source' : 'Show preview'}</FlatButton>
+      <FlatButton icon="output" onClick={() => deliver(new Blob([output.html], { type: 'text/html' }), output.name + '.html')}>Download HTML</FlatButton>
     </>}
   </Dialog>;
 }

@@ -5,7 +5,7 @@ import { ListToolsRequestSchema, CallToolRequestSchema, ListResourcesRequestSche
 export const revision = __CARD_REVISION__;
 const uri = 'ui://pannrum/canvas-workshop-' + revision + '.html';
 const mimeType = 'text/html;profile=mcp-app';
-const description = 'An editable canvas with layers, drawing tools and image export. Start with the example or open a local project in the card.';
+const description = 'An editable canvas with layers, drawing tools and image export. Start on a blank canvas, open a local project, or choose an example from File.';
 const tool = {
   name: 'open_canvas_workshop',
   title: 'Open Canvas Workshop',

@@ -57,6 +57,9 @@ const artwork = {
   undo: ['M4 10h10a5 5 0 0 1 0 10h-3', 'M9 5l-5 5 5 5'],
   redo: ['M20 10H10a5 5 0 0 0 0 10h3', 'm15 5 5 5-5 5'],
   add: ['M12 5v14', 'M5 12h14'],
+  addPhoto: ['M3 4h15v15H3zM3 15l5-5 5 5 2-2', 'M20 14v8m-4-4h8'],
+  addText: ['M4 7V4h14v3M11 4v15m-3 0h6', 'M19 13v8m-4-4h8'],
+  check: ['m5 12 4 4L19 6', 'M5 12h.1'],
   eyeOff: ['M3 12c3-5 8-7 12-5m3 2c1 1 2 2 3 3-3 5-8 7-12 5', 'M4 4l16 16'],
   lock: ['M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3', 'M12 14v3'],
   unlock: ['M6 11h12v9H6zM8 11V8a4 4 0 0 1 7-3', 'M12 14v3'],
@@ -92,6 +95,11 @@ export function RibbonIcon({ name }) {
     <path d={detail} />
   </svg>;
 }
+export function FlatButton({ icon, children, className = '', type = 'button', ...props }) {
+  return <button {...props} type={type} className={('flat-button ' + className).trim()}>
+    {icon && <RibbonIcon name={icon} />}{children}
+  </button>;
+}
 export function CommandButton({ command, onRun }) {
   const { label, icon, preview, run, unavailable } = command;
   return <button className="command-row" type="button" disabled={Boolean(unavailable)}
@@ -102,10 +110,8 @@ export function CommandButton({ command, onRun }) {
 
 export function ToolbarButton({ command, pressed, disabled }) {
   const { label, icon, run, unavailable } = command;
-  return <button className="tool-button" type="button" aria-label={label} aria-pressed={pressed}
-    title={unavailable || label} disabled={disabled || Boolean(unavailable)} onClick={run}>
-    <RibbonIcon name={icon} />
-  </button>;
+  return <FlatButton className="tool-button" icon={icon} aria-label={label} aria-pressed={pressed}
+    title={unavailable || label} disabled={disabled || Boolean(unavailable)} onClick={run} />;
 }
 
 export function Ribbon({ groups, disabled }) {

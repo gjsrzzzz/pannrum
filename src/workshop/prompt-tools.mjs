@@ -1,10 +1,11 @@
 import { z } from 'zod';
-import { canEditObject, Kind, kindNames, maxLayers, maxSide, namedLayer, parseLayer, parseProject } from './model.mjs';
+import { canEditObject, Kind, kindNames, maxLayers, maxNamedLayers, maxSide, namedLayer, parseLayer, parseProject } from './model.mjs';
 
 const color = z.string().regex(/^#[0-9a-f]{6}$/i);
 const coordinate = z.number().min(-32768).max(32768);
 const dimension = z.number().min(1).max(maxSide);
 const name = z.string().trim().min(1).max(120);
+const layerName = name.max(100);
 const fields = z.strictObject({
   Name: name, X: coordinate, Y: coordinate, Width: dimension, Height: dimension,
   Angle: z.number().min(-360).max(360), Opacity: z.number().min(0).max(1), Visible: z.boolean(),
@@ -17,27 +18,32 @@ const fields = z.strictObject({
 }).partial();
 const shape = z.strictObject({
   ...fields.shape, Name: name, X: coordinate, Y: coordinate, Width: dimension, Height: dimension, Color: color,
-  kind: z.enum(kindNames.filter(kind => !['Image', 'Stroke'].includes(kind)))
+  kind: z.enum(kindNames.filter(kind => !['Image', 'Stroke'].includes(kind))),
+  layerName: layerName.optional()
 });
 const index = z.number().int().min(0).max(maxLayers - 1);
 const definitions = {
   inspect_picture: {
-    description: 'Read the active Canvas Workshop picture, including its revision, selected layers, and layer indexes (back to front). Call before changing a picture.',
+    description: 'Read the active picture revision, named layers, selection, and editable objects with their zero-based indexes and layer names. Call before changing the picture.',
     schema: z.strictObject({})
   },
   create_picture: {
-    description: 'Create and activate a new editable illustration in Canvas Workshop. Supply a title, canvas size and background, and draw a complete composition with positioned shape and text layers ordered back to front. Keep existing pictures open.',
+    description: 'Create a new editable picture from positioned shapes and text. For moderately complex drawings always try to organize related objects into sensible named layers, such as Plate, Cake and Decorations. Honor explicit layer assignments. Supply namedLayers in back-to-front order and set layerName on each object. The layers array contains the individual objects. Existing pictures stay open.',
     schema: z.strictObject({
       title: name, width: dimension.int(), height: dimension.int(), background: color,
-      layers: z.array(shape).max(maxLayers)
+      layers: z.array(shape).max(maxLayers),
+      namedLayers: z.array(layerName).min(1).max(maxNamedLayers).optional()
     })
   },
   edit_picture: {
-    description: 'Apply one undoable batch to the active picture using the latest revision from inspect_picture. Operations run in order. Update and remove use the current zero-based layer index, so remove changes subsequent indexes. Add puts a layer on top.',
+    description: 'Edit the active picture in one undoable batch. Use add_layer to create named layers and move_objects to assign existing objects by their zero-based indexes. Preserve existing artwork when reorganizing it. Only remove changes the indexes of existing objects during the batch.',
     schema: z.strictObject({
       revision: z.string().describe('Copy the exact revision string returned by inspect_picture.'),
       operations: z.array(z.discriminatedUnion('op', [
         z.strictObject({ op: z.literal('add'), layer: shape }),
+        z.strictObject({ op: z.literal('add_layer'), name: layerName }),
+        z.strictObject({ op: z.literal('rename_layer'), layerName, name: layerName }),
+        z.strictObject({ op: z.literal('move_objects'), indices: z.array(index).min(1).max(maxLayers), layerName }),
         z.strictObject({ op: z.literal('update'), index, changes: fields }),
         z.strictObject({ op: z.literal('remove'), index }),
         z.strictObject({ op: z.literal('background'), color })
@@ -51,8 +57,19 @@ export const pictureTools = Object.entries(definitions).map(([name, { descriptio
   return { name, description, inputSchema };
 });
 
-function newLayer({ kind, ...values }) {
-  return parseLayer({ ...values, Kind: Kind[kind] });
+function newObject({ kind, layerName, ...values }, LayerId) {
+  return parseLayer({ ...values, LayerId, Kind: Kind[kind] });
+}
+function addNamedLayer(layers, Name) {
+  if (layers.length >= maxNamedLayers) throw Error('This picture has reached its layer limit.');
+  if (layers.some(item => item.Name.toLowerCase() === Name.toLowerCase())) throw Error('A layer already has that name.');
+  layers.push({ Id: crypto.randomUUID(), Name, Visible: true, Locked: false });
+}
+function findNamedLayer(layers, name) {
+  const layer = layers.find(item => item.Name.toLowerCase() === name.toLowerCase());
+  if (!layer) throw Error('There is no layer named “' + name + '”. Create it first.');
+  if (!layer.Visible || layer.Locked) throw Error('Show and unlock “' + layer.Name + '” before editing it.');
+  return layer;
 }
 
 export function describePicture(project, revision, selection) {
@@ -61,6 +78,7 @@ export function describePicture(project, revision, selection) {
     namedLayers: project.NamedLayers,
     layers: project.Layers.map(({ Kind, Name, X, Y, Width, Height, Angle, Opacity, Visible, Color, Caption, FontSize, LayerId }, index) => ({
       index, kind: kindNames[Kind], Name, X, Y, Width, Height, Angle, Opacity, Visible, Color, LayerId,
+      layerName: namedLayer(project, LayerId).Name,
       ...(kindNames[Kind] === 'Text' ? { Caption: Caption.slice(0, 240), FontSize } : {})
     }))
   };
@@ -77,11 +95,14 @@ export function runPictureTool(name, args, { picture, create, edit, unavailable 
   if (name === 'inspect_picture') return JSON.stringify(picture);
   if (unavailable) throw Error('Finish the current Canvas Workshop gesture or dialog and try again.');
   if (name === 'create_picture') {
+    const NamedLayers = [];
+    for (const name of input.namedLayers ?? ['Layer 1']) addNamedLayer(NamedLayers, name);
     const project = parseProject({
-      Width: input.width, Height: input.height, Background: input.background, Layers: input.layers.map(newLayer)
+      Width: input.width, Height: input.height, Background: input.background, NamedLayers,
+      Layers: input.layers.map(item => newObject(item, item.layerName ? findNamedLayer(NamedLayers, item.layerName).Id : NamedLayers[0].Id))
     });
     create(project, input.title);
-    return `Created “${input.title}” with ${project.Layers.length} editable layers.`;
+    return `Created “${input.title}” with ${project.Layers.length} editable objects on ${NamedLayers.length} layer(s).`;
   }
   if (input.revision !== picture.revision) throw Error('The active picture changed. Read it again before editing.');
   edit(input.operations);
@@ -90,18 +111,33 @@ export function runPictureTool(name, args, { picture, create, edit, unavailable 
 
 export function applyPictureEdits(project, operations, activeLayerId) {
   const Layers = [...project.Layers];
+  const NamedLayers = [...(project.NamedLayers ?? [namedLayer(project)])];
   let Background = project.Background;
   for (const operation of operations) {
     if (operation.op === 'background') Background = operation.color;
+    else if (operation.op === 'add_layer') addNamedLayer(NamedLayers, operation.name);
+    else if (operation.op === 'rename_layer') {
+      const target = findNamedLayer(NamedLayers, operation.layerName);
+      if (NamedLayers.some(item => item.Id !== target.Id && item.Name.toLowerCase() === operation.name.toLowerCase()))
+        throw Error('A layer already has that name.');
+      NamedLayers[NamedLayers.indexOf(target)] = { ...target, Name: operation.name };
+    }
+    else if (operation.op === 'move_objects') {
+      const destination = findNamedLayer(NamedLayers, operation.layerName);
+      for (const index of operation.indices) {
+        if (!canEditObject({ NamedLayers }, Layers[index])) throw Error('A requested object is missing or on a hidden or locked layer.');
+        Layers[index] = { ...Layers[index], LayerId: destination.Id };
+      }
+    }
     else if (operation.op === 'add') {
-      const layer = namedLayer(project, activeLayerId);
+      const layer = operation.layer.layerName ? findNamedLayer(NamedLayers, operation.layer.layerName) : namedLayer(project, activeLayerId);
       if (!layer.Visible || layer.Locked) throw Error('Select a visible, unlocked layer before adding objects.');
-      Layers.push({ ...newLayer(operation.layer), LayerId: layer.Id });
+      Layers.push(newObject(operation.layer, layer.Id));
     }
     else {
       const current = Layers[operation.index];
-      if (!current) throw Error('A requested layer does not exist.');
-      if (!canEditObject(project, current)) throw Error('A requested object is on a hidden or locked layer.');
+      if (!current) throw Error('A requested object does not exist.');
+      if (!canEditObject({ NamedLayers }, current)) throw Error('A requested object is on a hidden or locked layer.');
       if (operation.op === 'remove') Layers.splice(operation.index, 1);
       else {
         const { Appearance, Typography, ...changes } = operation.changes;
@@ -112,5 +148,5 @@ export function applyPictureEdits(project, operations, activeLayerId) {
       }
     }
   }
-  return parseProject({ ...project, Layers, Background });
+  return parseProject({ ...project, Layers, NamedLayers, Background });
 }

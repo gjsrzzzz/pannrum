@@ -23,6 +23,22 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   const card = page.frameLocator('#app-container iframe');
   await card.getByRole('heading', { name: 'Canvas Workshop' }).waitFor();
   assert.match(await card.locator('html').getAttribute('data-card-revision'), /^[a-f0-9]{16}$/);
+  const tabs = card.getByRole('navigation', { name: 'Open pictures' });
+  await tabs.getByRole('button', { name: 'untitled', exact: true }).waitFor();
+  assert.equal(await card.locator('.layer-list button').count(), 0);
+  assert.equal(await tabs.getByRole('button').count(), 1);
+  const add = card.getByRole('group', { name: 'Add artwork' });
+  for (const name of ['Add photo', 'Add text', 'Add shape', 'Stock artwork']) {
+    const control = add.getByRole('button', { name, exact: true });
+    assert.equal((await control.textContent()).trim(), '');
+    await control.locator('svg').waitFor();
+  }
+  const mainMenu = card.getByRole('navigation', { name: 'Main menu' });
+  await mainMenu.getByRole('button', { name: 'File', exact: true }).click();
+  await mainMenu.getByText('Open Examples', { exact: true }).click();
+  await mainMenu.getByRole('button', { name: 'After the Rain', exact: true }).click();
+  await tabs.getByRole('button', { name: 'after-the-rain', exact: true }).waitFor();
+  assert.equal(await tabs.getByRole('button').count(), 1);
   const toolbar = card.getByRole('group', { name: 'Canvas tools' });
   for (const name of ['Move', 'Brush', 'Line', 'Region', 'Pan', 'Curve', 'Freeform', 'Arrow', 'Rectangle', 'Ellipse', 'Draw AutoShapes', 'More tools']) {
     const control = toolbar.getByRole('button', { name, exact: true });
@@ -59,14 +75,19 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
     await card.getByRole('button', { name: 'Undo', exact: true }).click();
     await created.waitFor({ state: 'hidden' });
   }
-  const mainMenu = card.getByRole('navigation', { name: 'Main menu' });
   await mainMenu.getByRole('button', { name: 'View', exact: true }).click();
   await mainMenu.getByRole('button', { name: 'Customize Toolbars', exact: true }).click();
   const customization = card.getByRole('dialog', { name: 'Customize Toolbars' });
   await customization.getByRole('checkbox', { name: 'Formatting toolbar' }).check();
+  await customization.getByRole('button', { name: 'Close', exact: true }).locator('svg').waitFor();
   await customization.getByRole('button', { name: 'Close', exact: true }).click();
   const formatting = card.getByRole('group', { name: 'Formatting toolbar' });
   await card.getByRole('button', { name: 'Title Text', exact: true }).click();
+  await card.getByRole('button', { name: 'Palette', exact: true }).locator('svg').waitFor();
+  await card.getByRole('button', { name: 'Palette', exact: true }).click();
+  const palette = card.getByRole('dialog', { name: 'Palette', exact: true });
+  await palette.getByRole('button', { name: 'Apply colour', exact: true }).locator('svg').waitFor();
+  await palette.getByRole('button', { name: 'Close', exact: true }).click();
   const bold = formatting.getByRole('button', { name: 'Bold', exact: true });
   const beforeBold = await bold.getAttribute('aria-pressed');
   await bold.click();
@@ -77,7 +98,8 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   await page.mouse.click(artwork.x + artwork.width * .71, artwork.y + artwork.height * .28);
   await card.getByText('Applied formatting to Sun.').waitFor({ timeout: 5000 });
   await card.getByRole('button', { name: 'Undo', exact: true }).click();
-  await card.getByRole('combobox', { name: 'Add shape' }).selectOption({ label: 'Star' });
+  await add.getByRole('button', { name: 'Add shape', exact: true }).click();
+  await add.getByRole('button', { name: 'Insert star', exact: true }).click();
   await card.getByRole('button', { name: 'Star Star' }).waitFor();
   await card.getByRole('textbox', { name: 'Name', exact: true }).fill('North star');
   await card.getByRole('button', { name: 'Apply changes' }).click();
@@ -324,6 +346,41 @@ test('the chat plugin picker opens Canvas Workshop and routes simulated create a
   await card.getByRole('button', { name: 'Undo', exact: true }).click();
   assert.deepEqual(await color(), [23, 45, 73, 255]);
   assert.deepEqual(errors, []);
+});
+
+test('wedding cake chat prompts create sensible layers, reorganize them and support manual moves', { timeout: 60000 }, async t => {
+  const h = await harness(t);
+  const browser = await chromium.launch({ executablePath: edge, headless: true, chromiumSandbox: false });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
+  await page.goto(h.launch.url);
+  const message = page.getByRole('textbox', { name: 'Message' });
+  const card = page.frameLocator('#app-container iframe');
+  const layer = name => card.getByRole('region', { name: 'Layer ' + name, exact: true });
+  await message.fill('pannrum canvas-workshop create me a wedding cake');
+  await message.press('Enter');
+  await page.getByText('Created “Wedding Cake”', { exact: false }).waitFor();
+  const plate = { name: 'Plate rim Ellipse', exact: true };
+  const cake = { name: 'Cake base icing Rectangle', exact: true };
+  const rose = { name: 'Rose Ellipse', exact: true };
+  await layer('Plate').getByRole('button', plate).waitFor();
+  await layer('Cake').getByRole('button', cake).waitFor();
+  await layer('Decorations').getByRole('button', rose).waitFor();
+  await message.fill('add the plate to layer one, the cake to layer 2 and the rest to layer 3');
+  await message.press('Enter');
+  await page.getByText('I assigned the wedding cake objects to the requested layers.', { exact: true }).waitFor();
+  await layer('Layer 1').getByRole('button', plate).waitFor();
+  await layer('Layer 2').getByRole('button', cake).waitFor();
+  await layer('Layer 3').getByRole('button', rose).click();
+  const move = card.getByLabel('Move selection to layer');
+  await move.selectOption({ label: 'New layer…' });
+  await card.getByRole('dialog', { name: 'Move to New Layer' }).getByLabel('Layer name').fill('Flowers');
+  await card.getByRole('button', { name: 'Save Layer', exact: true }).click();
+  const moved = layer('Flowers').getByRole('button', rose);
+  await moved.waitFor();
+  assert.equal(await moved.getAttribute('aria-pressed'), 'true');
+  await move.selectOption({ label: 'Layer 2' });
+  await layer('Layer 2').getByRole('button', rose).waitFor();
 });
 
 test('the local bridge edits, saves, reopens and exports artwork offline in Edge', { timeout: 60000 }, async t => {
