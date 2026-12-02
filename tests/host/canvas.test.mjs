@@ -149,7 +149,7 @@ test('new chats clear the draft and deleted chats can be undone from the Recycle
   const { value: state } = await h.call('/api/host/state');
   const id = state.chats[0].id;
   await message.fill('A draft that belongs to the first chat');
-  await page.getByRole('main', { name: 'Chat assistant' }).getByRole('button', { name: 'New chat', exact: true }).click();
+  await page.getByRole('group', { name: 'Chats', exact: true }).getByRole('button', { name: 'New chat', exact: true }).click();
   const newEntry = page.locator('#history').getByRole('button', { name: 'New chat', exact: true });
   await newEntry.waitFor();
   assert.equal(await newEntry.getAttribute('aria-current'), 'true');
@@ -195,7 +195,7 @@ test('a new chat appears immediately while an earlier reply is still in progress
   await message.press('Enter');
   try {
     await pending.promise;
-    await page.getByRole('main', { name: 'Chat assistant' }).getByRole('button', { name: 'New chat', exact: true }).click();
+    await page.getByRole('group', { name: 'Chats', exact: true }).getByRole('button', { name: 'New chat', exact: true }).click();
     await page.locator('#history').getByRole('button', { name: 'New chat', exact: true }).waitFor();
     await page.getByRole('heading', { name: 'Your local workspace' }).waitFor();
   } finally { resume.resolve(); }
