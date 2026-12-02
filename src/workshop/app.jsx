@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { App as McpApp } from '@modelcontextprotocol/ext-apps';
@@ -166,6 +166,8 @@ function Workshop() {
     catch { return [makeDocument(0, blankWithDefaults(initialDefaults), 'untitled')]; }
   });
   const [activeId, setActiveId] = useState(0);
+  const [expandedLayers, setExpandedLayers] = useState(() => new Map());
+  const layerListId = useId();
   const active = documents.find(item => item.id === activeId) ?? documents[0];
   const { history, name: filename } = active;
   const updateActive = modify => setDocuments(items => items.map(item => item.id === active.id ? modify(item) : item));
@@ -317,13 +319,33 @@ function Workshop() {
       rest.push(makeDocument(id, blankWithDefaults(defaults), 'untitled'));
     }
     setDocuments(rest);
+    resetLayerExpansion(active.id);
     setActiveId(rest.at(-1).id);
     setTool('Move'); setZoom(null); setPlay(false); setDialog(''); setEffectPreview(null);
+  }
+  function resetLayerExpansion(documentId) {
+    setExpandedLayers(current => {
+      if (!current.has(documentId)) return current;
+      const next = new Map(current);
+      next.delete(documentId);
+      return next;
+    });
+  }
+  function setLayerExpanded(id, expanded) {
+    setExpandedLayers(current => {
+      const previous = current.get(active.id);
+      if (Boolean(previous?.has(id)) === expanded) return current;
+      const next = new Set(previous);
+      if (expanded) next.add(id);
+      else next.delete(id);
+      return new Map(current).set(active.id, next);
+    });
   }
   function add(next) {
     if (layerBlocked) { setError('Select a visible, unlocked layer to add objects.'); return; }
     if (layers.length >= maxLayers) { setError('This project already has 250 objects.'); return; }
     commit({ ...project, Layers: [...layers, { ...next, LayerId: activeLayer.Id }] }, layers.length);
+    setLayerExpanded(activeLayer.Id, true);
     setStatus('Added ' + next.Name.toLowerCase() + '.');
   }
   function addKind(kind) {
@@ -387,6 +409,7 @@ function Workshop() {
     const nextSelected = remaining.length + indices.slice().sort((a, b) => a - b).indexOf(primary);
     commit({ ...project, Layers: [...remaining, ...moved] }, nextSelected,
       moved.map((_, index) => remaining.length + index), id);
+    setLayerExpanded(id, true);
   }
   function updateNamedLayer(id, changes) {
     commit({ ...project, NamedLayers: project.NamedLayers.map(item => item.Id === id ? { ...item, ...changes } : item) });
@@ -421,7 +444,10 @@ function Workshop() {
       const Layers = moveOnCreate ? layers.map((item, index) => selection.includes(index) ? { ...item, LayerId: Id } : item) : layers;
       commit({ ...project, Layers, NamedLayers: [...project.NamedLayers, { Id, Name, Visible: true, Locked: false }] },
         moveOnCreate ? selected : -1, moveOnCreate ? selection : [], Id);
-      if (moveOnCreate) setStatus('Moved the selection to ' + Name + '.');
+      if (moveOnCreate) {
+        setLayerExpanded(Id, true);
+        setStatus('Moved the selection to ' + Name + '.');
+      }
       setTool('Move');
     }
     closeDialog();
@@ -450,6 +476,7 @@ function Workshop() {
         Y: clamp(item.Y + 18, -32768, 32768) };
     });
     commit({ ...project, Layers: [...layers, ...placed] }, layers.length + placed.length - 1, placed.map((_, i) => layers.length + i));
+    setLayerExpanded(activeLayer.Id, true);
     setTool('Move');
   }
   function pasteRendered() {
@@ -500,6 +527,7 @@ function Workshop() {
         if (open && open.saved === open.history.current.project) {
           const next = await readProject(file);
           setDocuments(items => items.map(item => item.id === open.id ? makeDocument(item.id, next, name) : item));
+          resetLayerExpansion(open.id);
           activate(open.id);
         } else replace(await readProject(file), name);
         setRecent(items => [file, ...items.filter(item => item.name !== file.name)].slice(0, 8));
@@ -1030,6 +1058,7 @@ function Workshop() {
           });
           flushSync(() => {
             setDocuments(restored);
+            setExpandedLayers(new Map());
             nextId.current = restored.length;
             activate(snapshot.activeIndex);
           });
@@ -1138,7 +1167,7 @@ function Workshop() {
     repair.mode, repair.radius, backgroundHandles, tool === 'Repair' ? cursor : null]);
   useEffect(() => {
     const panel = root.current.querySelector('.layers-panel');
-    const focused = panel?.querySelector('.layer-list [aria-pressed=true]');
+    const focused = panel?.querySelector('.layer-list:not([hidden]) [aria-pressed=true]');
     if (!focused || !panel.clientHeight) return;
     const item = focused.getBoundingClientRect(), visible = panel.getBoundingClientRect();
     if (item.top < visible.top) panel.scrollTop += item.top - visible.top;
@@ -1603,6 +1632,9 @@ function Workshop() {
         <div className="layer-stack">
           {project.NamedLayers.map((item, index) => ({ item, index })).reverse().map(({ item: container, index: layerIndex }) => {
             const objects = layers.map((item, index) => ({ item, index })).filter(({ item }) => item.LayerId === container.Id).reverse();
+            const expanded = expandedLayers.get(active.id)?.has(container.Id) ?? false;
+            const listId = layerListId + '-' + layerIndex;
+            const toggleLabel = (expanded ? 'Collapse ' : 'Expand ') + container.Name;
             return <section key={container.Id} className="named-layer" aria-label={'Layer ' + container.Name}>
               <div className="named-layer-header" onDragOver={event => {
                 if (objectDrag.current && usableLayer(container)) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; }
@@ -1613,7 +1645,10 @@ function Workshop() {
                 objectDrag.current = null;
                 moveObjectsToLayer(container.Id, indices, primary);
               }}>
-                <FlatButton icon="arrange" className="named-layer-name" title={container.Name} aria-pressed={activeLayer.Id === container.Id}
+                <FlatButton icon={expanded ? 'chevronDown' : 'chevronRight'} className="tool-button layer-toggle"
+                  aria-expanded={expanded} aria-controls={listId} aria-label={toggleLabel + ' (' + objects.length + ' objects)'}
+                  title={toggleLabel} onClick={() => setLayerExpanded(container.Id, !expanded)} />
+                <FlatButton className="named-layer-name" title={container.Name} aria-pressed={activeLayer.Id === container.Id}
                   disabled={busy} onClick={() => { selectIndices([], -1, container.Id); setTool('Move'); }}><span>{container.Name}</span></FlatButton>
                 <ToolbarButton command={command((container.Visible ? 'Hide ' : 'Show ') + container.Name,
                   container.Visible ? 'eye' : 'eyeOff', () => updateNamedLayer(container.Id, { Visible: !container.Visible }))} disabled={busy} />
@@ -1631,8 +1666,8 @@ function Workshop() {
                   ].map(item => <CommandButton key={item.label} command={item} />)}
                 </EditorMenu>
               </div>
-              <ol className="layer-list" aria-label="Object stacking order">
-              {objects.map(({ item, index }) => <li key={index}
+              <ol id={listId} className="layer-list" aria-label="Object stacking order" hidden={!expanded}>
+              {expanded && objects.map(({ item, index }) => <li key={index}
             onDragOver={event => { if (objectDrag.current) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }}
             onDrop={event => dropObject(event, index)}>
             <button aria-pressed={selection.includes(index)} className={!item.Visible ? 'layer-hidden' : ''}

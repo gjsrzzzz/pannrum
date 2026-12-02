@@ -7,6 +7,11 @@ import { chromium } from 'playwright-core';
 import { harness } from './harness.mjs';
 import { blank, Kind, makeLayer, parseProject } from '../../src/workshop/model.mjs';
 
+async function expandLayer(card, name) {
+  await card.getByRole('region', { name: 'Layer ' + name, exact: true })
+    .getByRole('button', { name: /^Expand /, expanded: false }).click();
+}
+
 test('the bundled plugin exposes the fingerprinted Canvas Workshop', async t => {
   const h = await harness(t);
   const { response, value } = await h.call('/api/host/plugin/open', { id: 'canvas-workshop' });
@@ -39,6 +44,7 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   await mainMenu.getByRole('button', { name: 'After the Rain', exact: true }).click();
   await tabs.getByRole('button', { name: 'after-the-rain', exact: true }).waitFor();
   assert.equal(await tabs.getByRole('button').count(), 1);
+  await expandLayer(card, 'Layer 1');
   const toolbar = card.getByRole('group', { name: 'Canvas tools' });
   for (const name of ['Move', 'Brush', 'Line', 'Region', 'Pan', 'Curve', 'Freeform', 'Arrow', 'Rectangle', 'Ellipse', 'Draw AutoShapes', 'More tools']) {
     const control = toolbar.getByRole('button', { name, exact: true });
@@ -297,6 +303,7 @@ test('a new chat clears the canvas while the earlier chat keeps its in-flight ed
   await page.locator('#history').getByRole('button', { name: 'New chat', exact: true }).waitFor();
   await originalEntry.click();
   await page.getByRole('log').getByText(edit, { exact: true }).waitFor();
+  await expandLayer(card, 'Presents');
   await card.getByRole('button', { name: 'Present Rectangle', exact: true }).first().waitFor();
   const background = await card.locator('canvas').evaluate(canvas => [...canvas.getContext('2d').getImageData(5, 5, 1, 1).data]);
   assert.deepEqual(background, [38, 55, 85, 255]);
@@ -332,6 +339,7 @@ test('the chat plugin picker opens Canvas Workshop and routes simulated create a
   await message.press('Enter');
   await page.getByText('I opened the simulated Christmas tree scene', { exact: false }).waitFor();
   assert.equal(await page.getByText('Simulated · no API call', { exact: true }).count(), 1);
+  await expandLayer(card, 'Presents');
   await card.getByRole('button', { name: 'Present Rectangle', exact: true }).first().waitFor();
   await card.getByText('800 × 520 px').waitFor();
   await message.fill('change @can the background to #263755');
@@ -363,6 +371,9 @@ test('wedding cake chat prompts create sensible layers, reorganize them and supp
   const plate = { name: 'Plate rim Ellipse', exact: true };
   const cake = { name: 'Cake base icing Rectangle', exact: true };
   const rose = { name: 'Rose Ellipse', exact: true };
+  await layer('Plate').getByRole('button', { name: /^Expand Plate/, expanded: false }).waitFor();
+  assert.equal(await layer('Plate').getByRole('button', plate).count(), 0);
+  for (const name of ['Plate', 'Cake', 'Decorations']) await expandLayer(card, name);
   await layer('Plate').getByRole('button', plate).waitFor();
   await layer('Cake').getByRole('button', cake).waitFor();
   await layer('Decorations').getByRole('button', rose).waitFor();
@@ -412,6 +423,8 @@ test('the object list and transform cursors keep overlapping objects independent
   const front = makeLayer(Kind.Rectangle, { Name: 'Front', X: 250, Y: 180, Width: 140, Height: 100, Color: '#EC9355' });
   await card.getByLabel('Open artwork', { exact: true }).setInputFiles({ name: 'overlap.canvaswork', mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify({ ...blank(560, 420), Layers: [back, front] })) });
+  await card.getByRole('button', { name: 'overlap', exact: true }).waitFor();
+  await expandLayer(card, 'Layer 1');
   const list = card.getByRole('list', { name: 'Object stacking order' });
   const rear = list.getByRole('button', { name: 'Back Rectangle', exact: true });
   const fore = list.getByRole('button', { name: 'Front Rectangle', exact: true });
@@ -496,7 +509,16 @@ test('named layers preserve stacking, visibility and locks across save and reope
     ]
   })) });
   const base = card.getByRole('region', { name: 'Layer Layer 1', exact: true });
+  await card.getByRole('button', { name: 'old-picture', exact: true }).waitFor();
+  const expand = base.getByRole('button', { name: /^Expand Layer 1/, expanded: false });
+  await expand.waitFor();
+  await base.getByRole('button', { name: 'Layer 1', exact: true }).click();
+  assert.equal(await base.getByRole('button', { name: 'Paper Rectangle' }).count(), 0);
+  await expand.press('Enter');
   await base.getByRole('button', { name: 'Paper Rectangle' }).waitFor();
+  await base.getByRole('button', { name: /^Collapse Layer 1/, expanded: true }).click();
+  assert.equal(await base.getByRole('button', { name: 'Paper Rectangle' }).count(), 0);
+  await expandLayer(card, 'Layer 1');
   await base.getByRole('button', { name: 'Actions for Layer 1' }).click();
   await base.getByRole('button', { name: 'Rename Layer', exact: true }).click();
   await card.getByLabel('Layer name').fill('Paper');
@@ -506,6 +528,7 @@ test('named layers preserve stacking, visibility and locks across save and reope
   await card.getByLabel('Layer name').fill('Artwork');
   await card.getByRole('button', { name: 'Save Layer', exact: true }).click();
   const artwork = card.getByRole('region', { name: 'Layer Artwork', exact: true });
+  await artwork.getByRole('button', { name: /^Expand Artwork/, expanded: false }).waitFor();
   await paper.getByRole('button', { name: 'Badge Rectangle' }).click();
   await paper.getByRole('button', { name: 'Mark Rectangle' }).click({ modifiers: ['Shift'] });
   await card.getByLabel('Move selection to layer').selectOption({ label: 'Artwork' });
@@ -513,6 +536,11 @@ test('named layers preserve stacking, visibility and locks across save and reope
   const mark = artwork.getByRole('button', { name: 'Mark Rectangle', exact: true });
   await badge.click();
   assert.equal(await mark.getAttribute('aria-pressed'), 'false');
+  await paper.getByRole('button', { name: /^Collapse Paper/, expanded: true }).click();
+  await mark.dragTo(paper.getByRole('button', { name: 'Paper', exact: true }));
+  await paper.getByRole('button', { name: 'Mark Rectangle', exact: true }).waitFor();
+  await card.getByRole('button', { name: 'Undo', exact: true }).click();
+  await mark.waitFor();
   const canvas = card.locator('canvas[aria-label="Artwork canvas"]');
   async function expectPixel(x, y, rgb) {
     await canvas.evaluate(async (element, { x, y, rgb }) => {
@@ -526,8 +554,11 @@ test('named layers preserve stacking, visibility and locks across save and reope
     }, { x, y, rgb });
   }
   await artwork.getByRole('button', { name: 'Artwork', exact: true }).click();
+  await artwork.getByRole('button', { name: /^Collapse Artwork/, expanded: true }).click();
+  assert.equal(await mark.count(), 0);
   await expectPixel(100, 105, [0, 0, 255]);
   await expectPixel(150, 150, [0, 255, 0]);
+  await expandLayer(card, 'Artwork');
   await artwork.getByRole('button', { name: 'Hide Artwork' }).click();
   await expectPixel(100, 105, [255, 0, 0]);
   await expectPixel(150, 150, [255, 0, 0]);
@@ -567,6 +598,8 @@ test('named layers preserve stacking, visibility and locks across save and reope
   await card.getByText('Opened named-layers.canvaswork.').waitFor();
   await artwork.getByRole('button', { name: 'Unlock Artwork', exact: true }).waitFor();
   await paper.getByRole('button', { name: 'Show Paper', exact: true }).waitFor();
+  assert.equal(await artwork.getByRole('button', { name: /^Expand Artwork/, expanded: false }).count(), 1);
+  assert.equal(await paper.getByRole('button', { name: /^Expand Paper/, expanded: false }).count(), 1);
   await card.getByRole('button', { name: 'Export', exact: true }).click();
   const exportDialog = card.getByRole('dialog', { name: 'Export image', exact: true });
   const exporting = page.waitForEvent('download');
@@ -653,6 +686,7 @@ test('File examples open independent SVG projects and export an animated GIF', {
     await card.getByText('Open Examples', { exact: true }).click();
     assert.equal(await visibleIcons(main.locator('.menu-submenu[open] .picture-preview')), 6);
     await card.getByRole('button', { name, exact: true }).click();
+    await expandLayer(card, 'Layer 1');
   }
   await example('Coastal Field Day');
   const coast = card.getByRole('button', { name: 'Coast Image', exact: true });

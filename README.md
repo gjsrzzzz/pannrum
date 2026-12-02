@@ -38,7 +38,7 @@ Both configurations use the same launcher as `npm run desktop:launch`. It builds
 
 ## Canvas Workshop
 
-- Use **Layers → New Layer** to create a named layer. Add objects to the active layer, or drag existing objects onto another layer. Each layer has visibility and lock controls and can contain multiple independently editable objects.
+- Use **Layers → New Layer** to create a named layer. Layer collections start collapsed. Use the chevron to show their objects, or drag an object onto another layer's header to move it. Visibility and lock controls apply to every object on the layer.
 
 - **New chat** opens an empty plugin pane. Reopen a chat from the sidebar to restore its last open plugin and the editable Canvas Workshop pictures saved after a reply or when leaving the workspace.
 - A fresh session starts with a blank canvas. Use **File → Open Examples** for editable samples, open a `.canvaswork` project, or drop a photo onto the canvas.

@@ -172,9 +172,11 @@ input[type=range], input[type=checkbox] { accent-color: #a5e5cc; }
 .named-layer-header { display: flex; align-items: center; gap: 2px; border-bottom: 1px solid var(--line); }
 .named-layer-header .tool-button { width: 22px; min-height: 25px; flex: none; padding: 2px; }
 .named-layer-header .tool-button svg { width: 17px; height: 17px; }
+.named-layer-header .layer-toggle { width: 18px; }
+.named-layer-header .layer-toggle[aria-expanded=true] { background: transparent; border-color: transparent; }
+.named-layer-header .layer-toggle:hover { background: var(--icon-hover); }
 .named-layer-header .menu-popup { position: absolute; left: auto; right: 0; width: 135px; min-width: 120px; }
 .named-layer-name { flex: 1; min-width: 0; justify-content: flex-start; gap: 3px; text-align: left; padding-inline: 4px; }
-.named-layer-name > .ribbon-icon { width: 13px; height: 13px; }
 .named-layer-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .move-to-layer { margin-bottom: 6px; }
 .layer-list { list-style: none; padding: 0; margin: 4px 0; min-height: 0; }
