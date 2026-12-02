@@ -1,5 +1,5 @@
 import React from 'react';
-import { Kind } from './model.mjs';
+import { Kind, namedLayer, objectOrder } from './model.mjs';
 import { cssColor } from './render.mjs';
 
 const symbolPaths = {
@@ -38,7 +38,8 @@ export function LayerThumbnail({ layer }) {
 export function PictureThumbnail({ project }) {
   return <svg className="picture-preview" viewBox={`0 0 ${project.Width} ${project.Height}`} aria-hidden="true">
     <rect width={project.Width} height={project.Height} fill={cssColor(project.Background)} />
-    {project.Layers.filter(layer => layer.Visible).slice(-40).map((layer, index) => {
+    {objectOrder(project).map(index => project.Layers[index]).filter(layer =>
+      layer.Visible && namedLayer(project, layer.LayerId).Visible).slice(-40).map((layer, index) => {
       const { X, Y, Width, Height } = layer;
       const transform = `translate(${X} ${Y}) rotate(${layer.Angle} ${Width / 2} ${Height / 2})`;
       if (layer.Kind === Kind.Image) return <image key={index} transform={transform} opacity={layer.Opacity} width={Width} height={Height}

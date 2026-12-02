@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Kind, kindNames, maxLayers, maxSide, parseLayer, parseProject } from './model.mjs';
+import { canEditObject, Kind, kindNames, maxLayers, maxSide, namedLayer, parseLayer, parseProject } from './model.mjs';
 
 const color = z.string().regex(/^#[0-9a-f]{6}$/i);
 const coordinate = z.number().min(-32768).max(32768);
@@ -58,8 +58,9 @@ function newLayer({ kind, ...values }) {
 export function describePicture(project, revision, selection) {
   return {
     revision, width: project.Width, height: project.Height, background: project.Background, selection,
-    layers: project.Layers.map(({ Kind, Name, X, Y, Width, Height, Angle, Opacity, Visible, Color, Caption, FontSize }, index) => ({
-      index, kind: kindNames[Kind], Name, X, Y, Width, Height, Angle, Opacity, Visible, Color,
+    namedLayers: project.NamedLayers,
+    layers: project.Layers.map(({ Kind, Name, X, Y, Width, Height, Angle, Opacity, Visible, Color, Caption, FontSize, LayerId }, index) => ({
+      index, kind: kindNames[Kind], Name, X, Y, Width, Height, Angle, Opacity, Visible, Color, LayerId,
       ...(kindNames[Kind] === 'Text' ? { Caption: Caption.slice(0, 240), FontSize } : {})
     }))
   };
@@ -87,15 +88,20 @@ export function runPictureTool(name, args, { picture, create, edit, unavailable 
   return `Applied ${input.operations.length} edit(s) to the active picture.`;
 }
 
-export function applyPictureEdits(project, operations) {
+export function applyPictureEdits(project, operations, activeLayerId) {
   const Layers = [...project.Layers];
   let Background = project.Background;
   for (const operation of operations) {
     if (operation.op === 'background') Background = operation.color;
-    else if (operation.op === 'add') Layers.push(newLayer(operation.layer));
+    else if (operation.op === 'add') {
+      const layer = namedLayer(project, activeLayerId);
+      if (!layer.Visible || layer.Locked) throw Error('Select a visible, unlocked layer before adding objects.');
+      Layers.push({ ...newLayer(operation.layer), LayerId: layer.Id });
+    }
     else {
       const current = Layers[operation.index];
       if (!current) throw Error('A requested layer does not exist.');
+      if (!canEditObject(project, current)) throw Error('A requested object is on a hidden or locked layer.');
       if (operation.op === 'remove') Layers.splice(operation.index, 1);
       else {
         const { Appearance, Typography, ...changes } = operation.changes;

@@ -158,7 +158,15 @@ input[type=range], input[type=checkbox] { accent-color: #a5e5cc; }
 .panel-head span, .panel-empty { color: var(--muted); }
 .add-tools, .layer-actions, .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
 .add-tools select { grid-column: 1/-1; width: 100%; }
-.layer-list { list-style: none; padding: 0; margin: 9px 0 7px; overflow: auto; min-height: 0; }
+.layer-stack { margin: 8px 0; }
+.named-layer + .named-layer { margin-top: 5px; }
+.named-layer-header { display: flex; align-items: center; gap: 2px; border-bottom: 1px solid var(--line); }
+.named-layer-header .tool-button { width: 22px; min-height: 25px; flex: none; padding: 2px; }
+.named-layer-header .tool-button svg { width: 17px; height: 17px; }
+.named-layer-header .menu-popup { position: absolute; left: auto; right: 0; width: 135px; min-width: 120px; }
+.named-layer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; padding-inline: 4px; }
+.move-to-layer { margin-bottom: 6px; }
+.layer-list { list-style: none; padding: 0; margin: 4px 0; min-height: 0; }
 .layer-list button {
   display: flex; width: 100%; gap: 8px; text-align: left; padding: 5px; margin-bottom: 2px;
   align-items: center; background: transparent; border-color: transparent;
@@ -247,7 +255,6 @@ details > :not(summary) { margin-bottom: 6px; }
   .stage { grid-area: 1 / 1; }
   .panel-tabs { grid-area: 2 / 1; }
   .layers-panel, .properties-panel { grid-area: 3 / 1; border-left: 0; padding: 6px 8px; }
-  .layer-list { min-height: 45px; }
   .statusbar { padding-inline: 7px; gap: 5px; }
   .statusbar button { font-size: 10px; }
   .zoom input { width: 42px; }

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { chromium } from 'playwright-core';
 import { harness } from './harness.mjs';
-import { parseProject } from '../../src/workshop/model.mjs';
+import { blank, Kind, makeLayer, parseProject } from '../../src/workshop/model.mjs';
 
 test('the bundled plugin exposes the fingerprinted Canvas Workshop', async t => {
   const h = await harness(t);
@@ -36,7 +36,7 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   for (const name of ['Edit path nodes', 'Photo Stamps', 'Artistic Brushes'])
     await toolMenu.getByRole('button', { name, exact: true }).locator('svg').waitFor({ timeout: 5000 });
   await more.press('Escape');
-  for (const [group, count] of [['File and output tools', 9], ['Editing tools', 4], ['History', 2], ['Object tools', 4]])
+  for (const [group, count] of [['File and output tools', 8], ['Editing tools', 4], ['History', 2], ['Object tools', 4]])
     assert.equal(await card.getByRole('group', { name: group }).locator('button > svg').count(), count);
   const lineIcon = toolbar.getByRole('button', { name: 'Line', exact: true }).locator('svg');
   assert.equal(await lineIcon.evaluate(svg => new Set([...svg.querySelectorAll('path')]
@@ -292,6 +292,191 @@ test('the local bridge edits, saves, reopens and exports artwork offline in Edge
   assert.deepEqual(errors, []);
   if (process.env.PANNRUM_TEST_SCREENSHOT)
     await page.screenshot({ path: process.env.PANNRUM_TEST_SCREENSHOT });
+});
+
+test('the object list and transform cursors keep overlapping objects independently editable', { timeout: 60000 }, async t => {
+  const h = await harness(t);
+  const browser = await chromium.launch({ executablePath: edge, headless: true, chromiumSandbox: false });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 }, deviceScaleFactor: 2 });
+  await page.goto(h.launch.url);
+  await page.getByRole('button', { name: 'Canvas Workshop' }).click();
+  const card = page.frameLocator('#app-container iframe');
+  await card.getByRole('button', { name: 'Full screen', exact: true }).click();
+  const back = makeLayer(Kind.Rectangle, { Name: 'Back', X: 140, Y: 150, Width: 210, Height: 160 });
+  const front = makeLayer(Kind.Rectangle, { Name: 'Front', X: 250, Y: 180, Width: 140, Height: 100, Color: '#EC9355' });
+  await card.getByLabel('Open artwork', { exact: true }).setInputFiles({ name: 'overlap.canvaswork', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ ...blank(560, 420), Layers: [back, front] })) });
+  const list = card.getByRole('list', { name: 'Object stacking order' });
+  const rear = list.getByRole('button', { name: 'Back Rectangle', exact: true });
+  const fore = list.getByRole('button', { name: 'Front Rectangle', exact: true });
+  const canvas = card.locator('canvas[aria-label="Artwork canvas"]');
+  await rear.click();
+  const box = await canvas.boundingBox();
+  const toScreen = (x, y) => [box.x + x * box.width / 560, box.y + y * box.height / 420];
+  async function checkCursor(x, y, expected, offset = 0) {
+    const [cx, cy] = toScreen(x, y);
+    await page.mouse.move(cx, cy + offset);
+    await canvas.and(card.locator('canvas[data-cursor="' + expected + '"]')).waitFor({ timeout: 5000 });
+    const cursor = await canvas.evaluate(element => getComputedStyle(element).cursor);
+    if (expected === 'rotate') assert.match(cursor, /^url\(.+\) 12 12, crosshair$/);
+    else assert.equal(cursor, expected);
+    return [cx, cy + offset];
+  }
+  await checkCursor(95, 95, 'default');
+  await checkCursor(200, 200, 'move');
+  await checkCursor(140, 150, 'nwse-resize');
+  await checkCursor(245, 150, 'ns-resize');
+  const [left, middle] = await checkCursor(140, 230, 'ew-resize');
+  await page.mouse.down();
+  await page.mouse.move(left - 24, middle, { steps: 6 });
+  await page.mouse.up();
+  const properties = card.getByRole('complementary', { name: 'Object properties' });
+  const value = async name => Number(await properties.getByLabel(name, { exact: true }).inputValue());
+  const x = await value('Left'), width = await value('Width');
+  assert.ok(width > 210);
+  assert.ok(Math.abs(x + width - 350) < .05, 'side resize kept the opposite side anchored');
+  assert.equal(await value('Height'), 160);
+  const [cornerX, cornerY] = await checkCursor(350, 310, 'nwse-resize');
+  await page.keyboard.down('Control');
+  await page.mouse.down();
+  await page.mouse.move(cornerX + 28, cornerY + 20, { steps: 6 });
+  await page.mouse.up();
+  await page.keyboard.up('Control');
+  const resizedWidth = await value('Width'), resizedHeight = await value('Height');
+  assert.ok(resizedWidth > width);
+  assert.ok(Math.abs(resizedWidth / resizedHeight - width / 160) < .001);
+  assert.ok(Math.abs(await value('Left') + resizedWidth / 2 - (x + width / 2)) < .05);
+  assert.ok(Math.abs(await value('Top') + resizedHeight / 2 - 230) < .05);
+  await card.getByRole('button', { name: 'Undo', exact: true }).click();
+  await checkCursor(x + width / 2, 150, 'rotate', -20);
+  const [right, center] = toScreen(350, 230);
+  await page.mouse.down();
+  await page.mouse.move(right + 28, center, { steps: 6 });
+  await page.mouse.up();
+  assert.ok(Math.abs(await value('Angle (°)') - 90) < 3);
+  await fore.click();
+  assert.equal(await value('Left'), 250);
+  assert.equal(await value('Width'), 140);
+  assert.equal(await value('Angle (°)'), 0);
+  await rear.dragTo(fore, { targetPosition: { x: 28, y: 3 } });
+  assert.match((await list.getByRole('button').allTextContents())[0], /^Back/);
+  await fore.click({ modifiers: ['Shift'] });
+  const menu = card.getByRole('navigation', { name: 'Main menu' });
+  await menu.getByRole('button', { name: 'Arrange', exact: true }).click();
+  await menu.getByRole('button', { name: 'Group selection', exact: true }).click();
+  await rear.click({ modifiers: ['Alt'] });
+  assert.equal(await rear.getAttribute('aria-pressed'), 'true');
+  assert.equal(await fore.getAttribute('aria-pressed'), 'false');
+  await rear.click();
+  assert.equal(await fore.getAttribute('aria-pressed'), 'true');
+});
+
+test('named layers preserve stacking, visibility and locks across save and reopen', { timeout: 60000 }, async t => {
+  const h = await harness(t);
+  const browser = await chromium.launch({ executablePath: edge, headless: true, chromiumSandbox: false });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 }, acceptDownloads: true });
+  await page.goto(h.launch.url);
+  await page.getByRole('button', { name: 'Canvas Workshop', exact: true }).click();
+  const card = page.frameLocator('#app-container iframe');
+  await card.getByRole('button', { name: 'Full screen', exact: true }).click();
+  const open = card.getByLabel('Open artwork', { exact: true });
+  await open.setInputFiles({ name: 'old-picture.canvaswork', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({
+    Width: 400, Height: 300, Background: '#FFFFFF',
+    Layers: [
+      makeLayer(Kind.Rectangle, { Name: 'Paper', X: 40, Y: 40, Width: 220, Height: 220, Color: '#FF0000' }),
+      makeLayer(Kind.Rectangle, { Name: 'Badge', X: 80, Y: 80, Width: 170, Height: 140, Color: '#0000FF' }),
+      makeLayer(Kind.Rectangle, { Name: 'Mark', X: 135, Y: 135, Width: 30, Height: 35, Color: '#00FF00' })
+    ]
+  })) });
+  const base = card.getByRole('region', { name: 'Layer Layer 1', exact: true });
+  await base.getByRole('button', { name: 'Paper Rectangle' }).waitFor();
+  await base.getByRole('button', { name: 'Actions for Layer 1' }).click();
+  await base.getByRole('button', { name: 'Rename Layer', exact: true }).click();
+  await card.getByLabel('Layer name').fill('Paper');
+  await card.getByRole('button', { name: 'Save Layer', exact: true }).click();
+  const paper = card.getByRole('region', { name: 'Layer Paper', exact: true });
+  await card.getByRole('button', { name: 'New Layer', exact: true }).click();
+  await card.getByLabel('Layer name').fill('Artwork');
+  await card.getByRole('button', { name: 'Save Layer', exact: true }).click();
+  const artwork = card.getByRole('region', { name: 'Layer Artwork', exact: true });
+  await paper.getByRole('button', { name: 'Badge Rectangle' }).click();
+  await paper.getByRole('button', { name: 'Mark Rectangle' }).click({ modifiers: ['Shift'] });
+  await card.getByLabel('Move selection to layer').selectOption({ label: 'Artwork' });
+  const badge = artwork.getByRole('button', { name: 'Badge Rectangle', exact: true });
+  const mark = artwork.getByRole('button', { name: 'Mark Rectangle', exact: true });
+  await badge.click();
+  assert.equal(await mark.getAttribute('aria-pressed'), 'false');
+  const canvas = card.locator('canvas[aria-label="Artwork canvas"]');
+  async function expectPixel(x, y, rgb) {
+    await canvas.evaluate(async (element, { x, y, rgb }) => {
+      const ctx = element.getContext('2d');
+      for (let i = 0; i < 30; i++) {
+        const actual = [...ctx.getImageData(Math.floor(element.width * x / 400), Math.floor(element.height * y / 300), 1, 1).data].slice(0, 3);
+        if (actual.every((value, index) => value === rgb[index])) return;
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+      throw Error('The expected layer colour did not render.');
+    }, { x, y, rgb });
+  }
+  await artwork.getByRole('button', { name: 'Artwork', exact: true }).click();
+  await expectPixel(100, 105, [0, 0, 255]);
+  await expectPixel(150, 150, [0, 255, 0]);
+  await artwork.getByRole('button', { name: 'Hide Artwork' }).click();
+  await expectPixel(100, 105, [255, 0, 0]);
+  await expectPixel(150, 150, [255, 0, 0]);
+  assert.equal(await mark.isEnabled(), false);
+  await artwork.getByRole('button', { name: 'Show Artwork' }).click();
+  await expectPixel(100, 105, [0, 0, 255]);
+  await artwork.getByRole('button', { name: 'Actions for Artwork' }).click();
+  await artwork.getByRole('button', { name: 'Lower Layer', exact: true }).click();
+  await expectPixel(150, 150, [255, 0, 0]);
+  await card.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expectPixel(150, 150, [0, 255, 0]);
+  await mark.click();
+  await artwork.getByRole('button', { name: 'Lock Artwork' }).click();
+  assert.equal(await mark.isEnabled(), false);
+  assert.equal(await mark.getAttribute('aria-pressed'), 'false');
+  await canvas.press('Delete');
+  await mark.waitFor();
+  await expectPixel(150, 150, [0, 255, 0]);
+  await paper.getByRole('button', { name: 'Paper Rectangle' }).click();
+  await paper.getByRole('button', { name: 'Hide Paper' }).click();
+  const fileMenu = card.getByRole('navigation', { name: 'Main menu' });
+  await fileMenu.getByRole('button', { name: 'File', exact: true }).click();
+  assert.equal(await fileMenu.getByRole('button', { name: /scan/i }).count(), 0);
+  await fileMenu.getByRole('button', { name: 'File', exact: true }).press('Escape');
+  await card.getByRole('button', { name: 'Save', exact: true }).click();
+  const save = card.getByRole('dialog', { name: 'Save project' });
+  await save.getByLabel('File name').fill('named-layers');
+  const pending = page.waitForEvent('download');
+  await save.getByRole('button', { name: 'Save', exact: true }).click();
+  const file = await pending;
+  const bytes = await fs.readFile(await file.path());
+  const saved = JSON.parse(bytes);
+  assert.deepEqual(saved.NamedLayers.map(({ Name, Visible, Locked }) => [Name, Visible, Locked]),
+    [['Paper', false, false], ['Artwork', true, true]]);
+  assert.deepEqual(saved.Layers.map(item => item.LayerId), [saved.NamedLayers[0].Id, saved.NamedLayers[1].Id, saved.NamedLayers[1].Id]);
+  await open.setInputFiles({ name: 'named-layers.canvaswork', mimeType: 'application/json', buffer: bytes });
+  await card.getByText('Opened named-layers.canvaswork.').waitFor();
+  await artwork.getByRole('button', { name: 'Unlock Artwork', exact: true }).waitFor();
+  await paper.getByRole('button', { name: 'Show Paper', exact: true }).waitFor();
+  await card.getByRole('button', { name: 'Export', exact: true }).click();
+  const exportDialog = card.getByRole('dialog', { name: 'Export image', exact: true });
+  const exporting = page.waitForEvent('download');
+  await exportDialog.getByRole('button', { name: 'Export', exact: true }).click();
+  const png = await fs.readFile(await (await exporting).path());
+  const colours = await page.evaluate(async data => {
+    const binary = Uint8Array.from(atob(data), character => character.charCodeAt(0));
+    const image = await createImageBitmap(new Blob([binary], { type: 'image/png' }));
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    image.close();
+    return [[60, 60], [150, 150]].map(([x, y]) => [...ctx.getImageData(x, y, 1, 1).data]);
+  }, png.toString('base64'));
+  assert.deepEqual(colours, [[255, 255, 255, 255], [0, 255, 0, 255]]);
 });
 
 test('File examples open independent SVG projects and export an animated GIF', { timeout: 60000 }, async t => {

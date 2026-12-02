@@ -3,8 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { App as McpApp } from '@modelcontextprotocol/ext-apps';
 import { Inspector, Property, submitOnEnter } from './inspector.jsx';
-import { blank, clamp, inversePoint, Kind, kindNames, makeLayer, maxLayers, maxPixels, maxPoints, maxSide, normalizePoint,
-  parseLayer, parseProject, resize, stroke } from './model.mjs';
+import { blank, canEditObject, clamp, inversePoint, Kind, kindNames, makeLayer, maxLayers, maxNamedLayers, maxPixels, maxPoints,
+  maxSide, namedLayer, normalizePoint, objectOrder, parseLayer, parseProject, resize, stroke } from './model.mjs';
 import { hit, loadImages, paint } from './render.mjs';
 import { download, photoTypes, projectBlob, readPhoto, readProject, renderImage } from './files.mjs';
 import { examples, stock, svgBytes } from './examples.mjs';
@@ -28,7 +28,11 @@ const canvasToolIcons = { Move: 'pointer', Region: 'region', Pan: 'pan', Brush: 
   Curve: 'curve', Freeform: 'freeform', Arrow: 'arrow', Rectangle: 'rectangle', Ellipse: 'ellipse', Nodes: 'nodes' };
 const dragShapes = Object.fromEntries(kinds.filter(kind => kind !== Kind.Arrow).map(kind => [kindNames[kind], kind]));
 const drawingTools = ['Move', 'Region', 'Pan', 'Brush', 'Line', 'Curve', 'Freeform', 'Arrow', 'Rectangle', 'Ellipse'];
-const freshHistory = project => ({ current: { project: parseProject(project), selected: -1, selection: [] }, before: [], after: [] });
+const freshHistory = source => {
+  const project = parseProject(source);
+  return { current: { project: { ...project, Layers: objectOrder(project).map(index => project.Layers[index]) },
+    selected: -1, selection: [], activeLayerId: project.NamedLayers.at(-1).Id }, before: [], after: [] };
+};
 const makeDocument = (id, project, name) => {
   const history = freshHistory(project);
   return { id, history, name, saved: history.current.project };
@@ -131,7 +135,7 @@ function FileDialog({ mode, project, filename, close, apply, busy, hasSelection,
           <div className="field-grid">{number('Output width', width, setWidth, 1, maxSide)}{number('Output height', height, setHeight, 1, maxSide)}</div>
           {!['gif','html'].includes(extension) && number('Output resolution (ppi)', dpi, setDpi, 1, 1200)}
           <Property label="White background" type="checkbox" value={matte} onChange={setMatte} />
-          {hasSelection && <Property label="Selected layers only" type="checkbox" value={selection} onChange={setSelection} />}
+          {hasSelection && <Property label="Selected objects only" type="checkbox" value={selection} onChange={setSelection} />}
           {extension === 'jpg' && <><Property label="JPEG quality" type="number" value={quality} onChange={setQuality}
             min=".1" max="1" step=".01" /><p className="panel-empty">Higher quality increases the file size.</p></>}
           {extension === 'gif' && <div className="field-grid">{number('Duration (seconds)', duration, setDuration, 1, 15)}
@@ -187,6 +191,8 @@ function Workshop() {
   const [images, setImages] = useState(new Map());
   const [preview, setPreview] = useState(null);
   const [dialog, setDialog] = useState('');
+  const [layerDraft, setLayerDraft] = useState('');
+  const [layerNaming, setLayerNaming] = useState(null);
   const [busy, setBusy] = useState(false);
   const [inspectorRevision, setInspectorRevision] = useState(0);
   const [connected, setConnected] = useState(false);
@@ -214,9 +220,13 @@ function Workshop() {
   const drag = useRef(null), objectDrag = useRef(null), pending = useRef(false), canvas = useRef(), stage = useRef(), root = useRef();
   const openInput = useRef(), photoInput = useRef(), replaceInput = useRef(), batchInput = useRef(), folderInput = useRef(),
     clipboard = useRef([]), copiedEffects = useRef(null);
-  const { project, selected, selection = [] } = history.current;
+  const { project, selected, selection = [], activeLayerId } = history.current;
   const layers = project.Layers, layer = layers[selected];
-  const workspaceBounds = scratch && bounds(layers);
+  const activeLayer = namedLayer(project, activeLayerId);
+  const usableLayer = item => item.Visible && !item.Locked;
+  const layerBlocked = !usableLayer(activeLayer);
+  const hasLockedObjects = layers.some(item => namedLayer(project, item.LayerId).Locked);
+  const workspaceBounds = scratch && bounds(layers.filter(item => item.Visible && namedLayer(project, item.LayerId).Visible));
   const origin = scratch ? { X: 36 - Math.min(workspaceBounds?.X ?? 0, 0), Y: 36 - Math.min(workspaceBounds?.Y ?? 0, 0) } : { X: 0, Y: 0 };
   const layoutWidth = Math.max(project.Width, workspaceBounds?.Right ?? 0) + origin.X + (scratch ? 36 : 0);
   const layoutHeight = Math.max(project.Height, workspaceBounds?.Bottom ?? 0) + origin.Y + (scratch ? 36 : 0);
@@ -229,16 +239,23 @@ function Workshop() {
   const pixelRatio = Math.min(devicePixelRatio || 1, 2, maxSide / Math.max(cssWidth, cssHeight),
     Math.sqrt(24_000_000 / (cssWidth * cssHeight)));
 
-  function commit(next, nextSelected = selected, nextSelection = nextSelected === selected ? selection : nextSelected < 0 ? [] : [nextSelected]) {
-    setHistory(value => ({ current: { project: next, selected: nextSelected, selection: nextSelection },
+  function commit(next, nextSelected = selected, nextSelection = nextSelected === selected ? selection : nextSelected < 0 ? [] : [nextSelected],
+    nextActiveLayerId = activeLayer.Id) {
+    const order = objectOrder(next);
+    const eligible = nextSelection.map(index => order.indexOf(index)).filter(index => canEditObject(next, next.Layers[order[index]]));
+    const primary = order.indexOf(nextSelected);
+    const current = { project: { ...next, Layers: order.map(index => next.Layers[index]) },
+      selected: eligible.includes(primary) ? primary : eligible.at(-1) ?? -1,
+      selection: eligible, activeLayerId: namedLayer(next, nextActiveLayerId).Id };
+    setHistory(value => ({ current,
       before: [...value.before.slice(-49), value.current], after: [] }));
     setInspectorRevision(value => value + 1);
     setEffectPreview(null);
   }
   function objectIndices(index, individual = false) {
-    if (index < 0) return [];
+    if (!canEditObject(project, layers[index])) return [];
     const group = layers[index]?.Group;
-    return group && !individual ? layers.flatMap((item, i) => item.Group === group ? [i] : []) : [index];
+    return group && !individual ? layers.flatMap((item, i) => item.Group === group && canEditObject(project, item) ? [i] : []) : [index];
   }
   function select(next, additive = false, individual = false) {
     const targets = objectIndices(next, individual);
@@ -246,8 +263,10 @@ function Workshop() {
       selection.filter(index => !targets.includes(index)) : [...new Set([...selection, ...targets])];
     selectIndices(indices, indices.includes(next) ? next : indices.at(-1) ?? -1);
   }
-  function selectIndices(indices, primary = indices.at(-1) ?? -1) {
-    setHistory(value => ({ ...value, current: { ...value.current, selected: primary, selection: indices } }));
+  function selectIndices(indices, primary = indices.at(-1) ?? -1, nextActive = layers[primary]?.LayerId ?? activeLayer.Id) {
+    const eligible = indices.filter(index => canEditObject(project, layers[index]));
+    setHistory(value => ({ ...value, current: { ...value.current,
+      selected: eligible.includes(primary) ? primary : eligible.at(-1) ?? -1, selection: eligible, activeLayerId: nextActive } }));
     if (['Trace','Mask','Repair','Nodes'].includes(tool)) setTool('Move');
     setEffectPreview(null);
     setCloneSource(null);
@@ -294,8 +313,9 @@ function Workshop() {
     setTool('Move'); setZoom(null); setPlay(false); setDialog(''); setEffectPreview(null);
   }
   function add(next) {
-    if (layers.length >= maxLayers) { setError('This project already has 250 layers.'); return; }
-    commit({ ...project, Layers: [...layers, next] }, layers.length);
+    if (layerBlocked) { setError('Select a visible, unlocked layer to add objects.'); return; }
+    if (layers.length >= maxLayers) { setError('This project already has 250 objects.'); return; }
+    commit({ ...project, Layers: [...layers, { ...next, LayerId: activeLayer.Id }] }, layers.length);
     setStatus('Added ' + next.Name.toLowerCase() + '.');
   }
   function addKind(kind) {
@@ -306,6 +326,7 @@ function Workshop() {
       Y: Math.round((project.Height - height) / 2), Color: kind === Kind.Text ? '#0F3739' : '#26726D' }));
   }
   function changeLayer(next) {
+    if (!canEditObject(project, layer)) return;
     commit({ ...project, Layers: layers.map((item, index) => index === selected ? next : item) });
     if (next.Kind === Kind.Stroke) setPen(previous => ({ ...previous, color: next.Color, width: next.BrushWidth }));
     setStatus('Updated ' + next.Name + '.');
@@ -320,12 +341,14 @@ function Workshop() {
     }
   }
   function reorder(delta) {
+    if (!selection.length) return;
     const order = layers.map((_, index) => index);
     const set = new Set(selection);
     if (Math.abs(delta) === 2) order.sort((a, b) => Math.sign(delta) * (Number(set.has(a)) - Number(set.has(b))));
     else {
       const indices = delta > 0 ? [...order].reverse() : order.slice();
-      for (const i of indices) if (set.has(order[i]) && i + delta >= 0 && i + delta < order.length && !set.has(order[i + delta]))
+      for (const i of indices) if (set.has(order[i]) && i + delta >= 0 && i + delta < order.length &&
+          layers[order[i]].LayerId === layers[order[i + delta]].LayerId && !set.has(order[i + delta]))
         [order[i], order[i + delta]] = [order[i + delta], order[i]];
     }
     commit({ ...project, Layers: order.map(index => layers[index]) }, order.indexOf(selected),
@@ -337,30 +360,81 @@ function Workshop() {
     event.preventDefault();
     const { primary, indices } = objectDrag.current;
     objectDrag.current = null;
-    if (indices.includes(index)) return;
+    const destination = layers[index]?.LayerId;
+    if (indices.includes(index) || !canEditObject(project, layers[index])) return;
     const row = event.currentTarget.getBoundingClientRect();
     const above = event.clientY < row.top + row.height / 2;
     const order = layers.map((_, i) => i).filter(i => !indices.includes(i));
     order.splice(order.indexOf(index) + Number(above), 0, ...indices);
-    if (order.every((value, i) => value === i)) return;
-    commit({ ...project, Layers: order.map(i => layers[i]) }, order.indexOf(primary),
-      order.flatMap((i, next) => indices.includes(i) ? [next] : []));
+    if (order.every((value, i) => value === i) && indices.every(i => layers[i].LayerId === destination)) return;
+    commit({ ...project, Layers: order.map(i => indices.includes(i) ? { ...layers[i], LayerId: destination } : layers[i]) },
+      order.indexOf(primary), order.flatMap((i, next) => indices.includes(i) ? [next] : []), destination);
+  }
+  function moveObjectsToLayer(id, indices = selection, primary = selected) {
+    const target = namedLayer(project, id);
+    if (!usableLayer(target) || !indices.some(index => layers[index].LayerId !== id)) return;
+    const moving = new Set(indices);
+    const remaining = layers.filter((_, index) => !moving.has(index));
+    const moved = layers.flatMap((item, index) => moving.has(index) ? [{ ...item, LayerId: id }] : []);
+    const nextSelected = remaining.length + indices.slice().sort((a, b) => a - b).indexOf(primary);
+    commit({ ...project, Layers: [...remaining, ...moved] }, nextSelected,
+      moved.map((_, index) => remaining.length + index), id);
+  }
+  function updateNamedLayer(id, changes) {
+    commit({ ...project, NamedLayers: project.NamedLayers.map(item => item.Id === id ? { ...item, ...changes } : item) });
+    setTool('Move');
+  }
+  function moveNamedLayer(id, offset) {
+    const next = [...project.NamedLayers];
+    const from = next.findIndex(item => item.Id === id);
+    if (!next[from + offset]) return;
+    [next[from], next[from + offset]] = [next[from + offset], next[from]];
+    commit({ ...project, NamedLayers: next });
+  }
+  function nameLayer(id = null) {
+    const existing = project.NamedLayers.find(item => item.Id === id);
+    let number = project.NamedLayers.length + 1;
+    while (project.NamedLayers.some(item => item.Name.toLowerCase() === ('Layer ' + number).toLowerCase())) number++;
+    setLayerDraft(existing?.Name ?? 'Layer ' + number);
+    setLayerNaming(id);
+    beginDialog(existing ? 'Rename Layer' : 'New Layer');
+  }
+  function saveLayerName() {
+    const Name = layerDraft.trim();
+    if (!Name || Name.length > 100) { setError('Enter a layer name of up to 100 characters.'); return; }
+    if (project.NamedLayers.some(item => item.Id !== layerNaming && item.Name.toLowerCase() === Name.toLowerCase())) {
+      setError('A layer already has that name.'); return;
+    }
+    if (layerNaming) updateNamedLayer(layerNaming, { Name });
+    else {
+      if (project.NamedLayers.length >= maxNamedLayers) return;
+      const Id = crypto.randomUUID();
+      commit({ ...project, NamedLayers: [...project.NamedLayers, { Id, Name, Visible: true, Locked: false }] }, -1, [], Id);
+      setTool('Move');
+    }
+    closeDialog();
+  }
+  function deleteNamedLayer(id) {
+    if (project.NamedLayers.length < 2 || layers.some(item => item.LayerId === id)) return;
+    const NamedLayers = project.NamedLayers.filter(item => item.Id !== id);
+    commit({ ...project, NamedLayers }, selected, selection, activeLayer.Id === id ? NamedLayers.at(-1).Id : activeLayer.Id);
   }
   function removeLayer() {
     if (!layer) return;
     const remaining = layers.filter((_, index) => !selection.includes(index));
-    const next = Math.min(selected, remaining.length - 1);
+    const next = remaining.findLastIndex(item => item.LayerId === activeLayer.Id);
     commit({ ...project, Layers: remaining }, next, next < 0 ? [] : [next]);
     setTool('Move');
     setStatus('Deleted ' + layer.Name + '.');
   }
   function paste(source = clipboard.current) {
     if (!source.length) return;
-    if (layers.length + source.length > maxLayers) { setError('This project would exceed 250 layers.'); return; }
+    if (layerBlocked) { setError('Select a visible, unlocked layer to paste objects.'); return; }
+    if (layers.length + source.length > maxLayers) { setError('This project would exceed 250 objects.'); return; }
     const groups = new Map();
     const placed = source.map(item => {
       if (item.Group && !groups.has(item.Group)) groups.set(item.Group, crypto.randomUUID());
-      return { ...item, Group: groups.get(item.Group) ?? null, X: clamp(item.X + 18, -32768, 32768),
+      return { ...item, LayerId: activeLayer.Id, Group: groups.get(item.Group) ?? null, X: clamp(item.X + 18, -32768, 32768),
         Y: clamp(item.Y + 18, -32768, 32768) };
     });
     commit({ ...project, Layers: [...layers, ...placed] }, layers.length + placed.length - 1, placed.map((_, i) => layers.length + i));
@@ -381,7 +455,7 @@ function Workshop() {
   function copy(cut = false) {
     clipboard.current = layers.filter((_, index) => selection.includes(index));
     if (cut) removeLayer();
-    else setStatus('Copied ' + selection.length + ' layers.');
+    else setStatus('Copied ' + selection.length + ' object(s).');
   }
   function editSelection(update) {
     if (selection.length) commit({ ...project, Layers: layers.map((item, index) => selection.includes(index) ? update(item) : item) });
@@ -456,8 +530,10 @@ function Workshop() {
         const updated = { ...project, Units: units, Resolution: dpi, Background: background };
         if (scope === 'object' && layer)
           commit(parseProject({ ...updated, Layers: layers.map((item, index) => index === selected ? { ...item, Width: width, Height: height } : item) }));
-        else if (scope === 'picture')
+        else if (scope === 'picture') {
+          if (hasLockedObjects) throw Error('Unlock the layers before resizing all objects.');
           commit(parseProject({ ...updated, Width: width, Height: height, Layers: scaleLayers(layers, width / project.Width, height / project.Height) }));
+        }
         else commit(resize(updated, width, height, background, left, top));
         setZoom(null);
         setStatus('Updated canvas size and crop.');
@@ -698,7 +774,7 @@ function Workshop() {
   }
   function objectAt(at) {
     const ctx = canvas.current.getContext('2d');
-    return layers.findLastIndex(item => hit(ctx, item, at));
+    return layers.findLastIndex(item => canEditObject(project, item) && hit(ctx, item, at));
   }
   function transformAt(at) {
     if (play) return null;
@@ -722,6 +798,9 @@ function Workshop() {
   }
   function down(event) {
     if (event.button !== 0 || drag.current || pending.current) return;
+    if (layerBlocked && (['Brush','Line','Curve','Freeform','Arrow'].includes(tool) || Object.hasOwn(dragShapes, tool))) {
+      setError('Select a visible, unlocked layer to draw.'); return;
+    }
     const at = point(event);
     if (tool === 'Format Painter') {
       const index = objectAt(at);
@@ -754,8 +833,9 @@ function Workshop() {
       }
       const index = objectAt(at);
       const additive = event.shiftKey || event.ctrlKey || event.metaKey;
-      const keep = !event.altKey && selection.includes(index);
-      const indices = keep ? selection : objectIndices(index, event.altKey);
+      const targets = objectIndices(index, event.altKey);
+      const keep = !event.altKey && targets.length > 0 && targets.every(target => selection.includes(target));
+      const indices = keep ? selection : targets;
       if (additive || !keep) select(index, additive, event.altKey);
       if (additive) return;
       if (index < 0) return;
@@ -825,7 +905,7 @@ function Workshop() {
       const Height = Math.min(maxSide, event.shiftKey ? side : Math.abs(dy));
       gesture.next = Width >= 1 && Height >= 1 ? makeLayer(dragShapes[gesture.tool], {
         X: start.X - (dx < 0 ? Width : 0), Y: start.Y - (dy < 0 ? Height : 0), Width, Height,
-        Color: pen.color, Opacity: pen.opacity
+        Color: pen.color, Opacity: pen.opacity, LayerId: activeLayer.Id
       }) : null;
       return { project: gesture.next ? { ...project, Layers: [...layers, gesture.next] } : project, selected: -1 };
     }
@@ -837,7 +917,7 @@ function Workshop() {
     }
     if (['Trace','Mask','Repair','Region'].includes(gesture.tool))
       return { project, selected, trace: [...gesture.points], region: gesture.tool === 'Region' };
-    return { project: { ...project, Layers: [...layers, paintedStroke(gesture.points, gesture.tool)] }, selected: -1 };
+    return { project: { ...project, Layers: [...layers, { ...paintedStroke(gesture.points, gesture.tool), LayerId: activeLayer.Id }] }, selected: -1 };
   }
   function end(event, cancel = false) {
     if (!drag.current || drag.current.id !== event.pointerId) return;
@@ -861,7 +941,7 @@ function Workshop() {
         item.X + item.Width > Math.min(a.X, b.X) && item.Y + item.Height > Math.min(a.Y, b.Y) ? [index] : []);
       selectIndices(gesture.additive ? [...new Set([...selection, ...touched])] : touched);
     } else if (gesture.tool === 'Repair') {
-      if (layer.Photo.Repairs.length >= 80) { setError('This layer already has 80 repair edits.'); return; }
+      if (layer.Photo.Repairs.length >= 80) { setError('This image already has 80 repair edits.'); return; }
       const applied = { Mode: repair.mode, Points: gesture.points.map(photoPoint), Source: cloneSource ? [cloneSource] : [],
         Radius: clamp(repair.radius, .001, 1), Strength: clamp(repair.strength, 0, 1),
         Tolerance: clamp(repair.tolerance, 0, 255), Global: repair.global, Invert: repair.invert };
@@ -927,9 +1007,12 @@ function Workshop() {
             if (typeof item.name !== 'string') throw Error('Invalid Canvas Workshop picture name.');
             const doc = makeDocument(id, item.project, item.name);
             const count = doc.history.current.project.Layers.length;
-            const inBounds = index => Number.isInteger(index) && index >= 0 && index < count;
+            const inBounds = index => Number.isInteger(index) && index >= 0 && index < count &&
+              canEditObject(doc.history.current.project, doc.history.current.project.Layers[index]);
             doc.history.current.selection = (Array.isArray(item.selection) ? item.selection : []).filter(inBounds);
             doc.history.current.selected = inBounds(item.selected) ? item.selected : -1;
+            doc.history.current.activeLayerId = namedLayer(doc.history.current.project, item.activeLayerId ??
+              doc.history.current.project.Layers[doc.history.current.selected]?.LayerId ?? doc.history.current.activeLayerId).Id;
             if (item.unsaved) doc.saved = null;
             return doc;
           });
@@ -948,7 +1031,7 @@ function Workshop() {
             setStatus('Created ' + title + ' from chat.');
           }),
           edit: operations => {
-            const next = applyPictureEdits(project, operations);
+            const next = applyPictureEdits(project, operations, activeLayer.Id);
             let selectedLayers = selection, primary = selected;
             for (const operation of operations) {
               if (operation.op !== 'remove') continue;
@@ -1042,12 +1125,12 @@ function Workshop() {
     layoutWidth, layoutHeight, origin.X, origin.Y, grid, gridSize, showGuides, play, time, effectPreview, layer, cloneSource,
     repair.mode, repair.radius, backgroundHandles, tool === 'Repair' ? cursor : null]);
   useEffect(() => {
-    const list = root.current.querySelector('.layer-list');
-    const focused = list?.querySelector('[aria-pressed=true]');
-    if (!focused || !list.clientHeight) return;
-    const item = focused.getBoundingClientRect(), visible = list.getBoundingClientRect();
-    if (item.top < visible.top) list.scrollTop += item.top - visible.top;
-    if (item.bottom > visible.bottom) list.scrollTop += item.bottom - visible.bottom;
+    const panel = root.current.querySelector('.layers-panel');
+    const focused = panel?.querySelector('.layer-list [aria-pressed=true]');
+    if (!focused || !panel.clientHeight) return;
+    const item = focused.getBoundingClientRect(), visible = panel.getBoundingClientRect();
+    if (item.top < visible.top) panel.scrollTop += item.top - visible.top;
+    if (item.bottom > visible.bottom) panel.scrollTop += item.bottom - visible.bottom;
   }, [selected, layers, panel]);
 
   function keyboard(event) {
@@ -1089,7 +1172,8 @@ function Workshop() {
       const groups = new Set(selection.map(index => layers[index].Group).filter(Boolean));
       if (!groups.size) return;
       const indices = layers.flatMap((item, index) => groups.has(item.Group) || selection.includes(index) ? [index] : []);
-      commit({ ...project, Layers: layers.map(item => groups.has(item.Group) ? { ...item, Group: null } : item) }, selected, indices);
+      commit({ ...project, Layers: layers.map(item => groups.has(item.Group) && canEditObject(project, item) ?
+        { ...item, Group: null } : item) }, selected, indices);
       return;
     }
     const id = crypto.randomUUID();
@@ -1100,7 +1184,7 @@ function Workshop() {
     setEffectPreview(null);
     setStatus(({ Move: 'Drag a layer to move it.', Pan: 'Drag to pan the workspace.', Nodes: 'Drag a node to move it, click to add one, or Alt-click to remove one.',
       Mask: 'Draw the mask on the selected image.', Repair: 'Paint the affected area. For clone, click the source first.',
-      Region: 'Drag a region to select layers. Hold Shift to add to the selection.' })[name] || 'Drag on the canvas to draw.');
+      Region: 'Drag a region to select objects. Hold Shift to add to the selection.' })[name] || 'Drag on the canvas to draw.');
   }
   function showInspector(section, focusLabel, effect) {
     setPropertiesVisible(true);
@@ -1121,11 +1205,12 @@ function Workshop() {
   }, [panelRequest]);
   const closeDialog = () => { setDialog(''); setError(''); };
   const editAvailable = selection.length > 0 && !busy;
-  const needsLayer = layer ? '' : 'Select a layer first.';
-  const needsImage = layer?.Kind === Kind.Image ? '' : 'Select an image layer first.';
-  const needsText = layer?.Kind === Kind.Text ? '' : 'Select a text layer first.';
-  const needsFill = !layer || layer.Kind === Kind.Image ? 'Select a text, shape, or drawing layer first.' : '';
-  const layerLimit = layers.length >= maxLayers ? 'This picture has reached its layer limit.' : '';
+  const needsLayer = layer ? '' : 'Select an object first.';
+  const needsImage = layer?.Kind === Kind.Image ? '' : 'Select an image object first.';
+  const needsText = layer?.Kind === Kind.Text ? '' : 'Select a text object first.';
+  const needsFill = !layer || layer.Kind === Kind.Image ? 'Select a text, shape, or drawing object first.' : '';
+  const layerLimit = layerBlocked ? 'Select a visible, unlocked layer first.' :
+    layers.length >= maxLayers ? 'This picture has reached its object limit.' : '';
   const command = (label, icon, run, unavailable = '') => ({ label, icon, run, unavailable });
   const inspect = (label, icon, section, unavailable = needsLayer, field) => command(label, icon, () => showInspector(section, field), unavailable);
   const dialogCommand = (label, icon, dialogName = label) => command(label, icon, () => beginDialog(dialogName));
@@ -1226,13 +1311,13 @@ function Workshop() {
   }, needsLayer);
   const applyFormat = command('Apply Copied Format', 'brush', () => editSelection(item => parseLayer({
     ...item, ...copiedFormat.current
-  })), needsLayer || (copiedFormat.current ? '' : 'Copy a layer’s formatting first.'));
-  const scanPicture = dialogCommand('Scan Picture', 'scanner');
+  })), needsLayer || (copiedFormat.current ? '' : 'Copy an object’s formatting first.'));
   const digitalCamera = command('Digital Camera', 'camera', () => captureInput.current.click());
   const printLayout = dialogCommand('Print and reprints', 'print', 'Print layout');
-  const cutLayers = command('Cut layers', 'scissors', () => copy(true), needsLayer);
-  const copyLayers = command('Copy layers', 'clone', () => copy(), needsLayer);
-  const pasteLayers = command('Paste editable layers', 'paste', () => paste(), clipboard.current.length ? '' : 'Copy a layer first.');
+  const cutLayers = command('Cut objects', 'scissors', () => copy(true), needsLayer);
+  const copyLayers = command('Copy objects', 'clone', () => copy(), needsLayer);
+  const pasteLayers = command('Paste editable objects', 'paste', () => paste(), layerBlocked ?
+    'Select a visible, unlocked layer.' : clipboard.current.length ? '' : 'Copy an object first.');
   const contextHelpCommand = command('What’s This?', 'help', () => {
     setContextHelp(true);
     setStatus('Choose a control for its description. Escape cancels.');
@@ -1243,7 +1328,7 @@ function Workshop() {
     ['File', [
       dialogCommand('New canvas', 'file'), template('New from Template'), openFile, visual('Visual Open', 'open'),
       command('Open from Web', 'web', () => { setPageImages([]); setSourceUrl(''); beginDialog('Open from Web'); }),
-      scanPicture, digitalCamera,
+      digitalCamera,
       save, dialogCommand('Save As', 'save'),
       command('Save Selection', 'output', () => openExport('png', true), needsLayer),
       exportImageCommand, ribbon.output[0], ribbon.output[1], ribbon.output[2],
@@ -1258,11 +1343,12 @@ function Workshop() {
       command('Undo edit', 'rotate', () => travel('before'), history.before.length ? '' : 'There are no earlier edits.'),
       command('Redo edit', 'rotate', () => travel('after'), history.after.length ? '' : 'There are no later edits.'),
       copyLayers, cutLayers, pasteLayers,
-      command('Paste as a bitmap', 'retouch', pasteRendered, clipboard.current.length ? '' : 'Copy a layer first.'),
+      command('Paste as a bitmap', 'retouch', pasteRendered, layerBlocked ?
+        'Select a visible, unlocked layer.' : clipboard.current.length ? '' : 'Copy an object first.'),
       command('Paste as New Picture', 'file', () => {
         const source = clipboard.current;
         run(() => replace(selectionProject({ ...project, Layers: source }, source.map((_, index) => index)), 'pasted-picture'));
-      }, clipboard.current.length ? '' : 'Copy a layer first.'),
+      }, clipboard.current.length ? '' : 'Copy an object first.'),
       command('Duplicate', 'clone', duplicate, needsLayer), command('Delete Selection', 'erase', removeLayer, needsLayer),
       command('Rasterize selection as copy', 'retouch', flatten, needsLayer),
       command('Select all', 'pointer', () => selectIndices(layers.map((_, index) => index))),
@@ -1273,7 +1359,8 @@ function Workshop() {
     ['View', [
       command('Fit background', 'resize', () => { setScratch(false); setZoom(null); }),
       command('Fit all content', 'resize', () => zoomTo(false)), command('Fit selection', 'resize', () => zoomTo(true), needsLayer),
-      command('Fit picture to background', 'resize', () => run(() => commit(parseProject(fitPicture(project))))),
+      command('Fit picture to background', 'resize', () => run(() => commit(parseProject(fitPicture(project)))),
+        hasLockedObjects ? 'Unlock the layers before resizing all objects.' : ''),
       command('Fit background to selection', 'crop', () => fitContent(true), needsLayer),
       command(backgroundHandles ? 'Hide Background Handles' : 'Show Background Handles', 'resize', () => {
         setBackgroundHandles(value => !value);
@@ -1282,7 +1369,7 @@ function Workshop() {
       command('Pan and Zoom', 'search', () => { setNavigator(value => !value); setScratch(true); setEditorTool('Pan'); }),
       command(scratch ? 'Hide scratch area' : 'Show scratch area', 'crop', () => setScratch(value => !value)),
       command(rulers ? 'Hide rulers' : 'Show rulers', 'resize', () => setRulers(value => !value)),
-      command(layersVisible ? 'Hide Object List' : 'Show Object List', 'gallery', () => setLayersVisible(value => !value)),
+      command(layersVisible ? 'Hide Layers' : 'Show Layers', 'gallery', () => setLayersVisible(value => !value)),
       command(propertiesVisible ? 'Hide properties' : 'Show properties', 'settings', () => setPropertiesVisible(value => !value)),
       command(snap ? 'Disable Snap to Grid' : 'Enable Snap to Grid', 'texture', () => setSnap(value => !value)),
       command(play ? 'Pause animation' : 'Play animation', 'motion', () => setPlay(value => !value)),
@@ -1299,10 +1386,10 @@ function Workshop() {
     ]],
     ['Effects', [...ribbon.effects, ...ribbon.web, inspect('Effects stack', 'effects', 'effects')]],
     ['Arrange', [
-      command('Group selection', 'clone', () => groupSelection(), selection.length < 2 ? 'Select at least two layers.' : ''),
-      command('Ungroup selection', 'shape', () => groupSelection(true), needsLayer), pictureSetup, inspect('Transform Layer', 'resize', 'transform'),
+      command('Group selection', 'clone', () => groupSelection(), selection.length < 2 ? 'Select at least two objects.' : ''),
+      command('Ungroup selection', 'shape', () => groupSelection(true), needsLayer), pictureSetup, inspect('Transform Object', 'resize', 'transform'),
       command('Bring to front', 'outline', () => reorder(2), needsLayer), command('Send to back', 'outline', () => reorder(-2), needsLayer),
-      command('Raise one layer', 'outline', () => reorder(1), needsLayer), command('Lower one layer', 'outline', () => reorder(-1), needsLayer),
+      command('Raise object', 'outline', () => reorder(1), needsLayer), command('Lower object', 'outline', () => reorder(-1), needsLayer),
       rotateCommand('Rotate 90° right', 90), rotateCommand('Rotate 90° left', -90),
       mirrorCommand('Flip horizontal', 'FlipX'), mirrorCommand('Flip vertical', 'FlipY'),
       ...['Left','Center','Right','Top','Middle','Bottom'].map(operation => command('Align ' + operation.toLowerCase(), 'settings',
@@ -1318,7 +1405,7 @@ function Workshop() {
     ['File and output tools', [
       dialogCommand('New', 'file', 'New canvas'), { ...openFile, label: 'Open' },
       dialogCommand('Save', 'save', 'Save project'), { ...exportImageCommand, label: 'Export' },
-      printLayout, command('Print Preview', 'pagePreview', () => previewOutput('print', print)), previewCommand, scanPicture, digitalCamera
+      printLayout, command('Print Preview', 'pagePreview', () => previewOutput('print', print)), previewCommand, digitalCamera
     ]],
     ['Editing tools', [cutLayers, copyLayers, pasteLayers, formatPainter]]
   ];
@@ -1404,7 +1491,7 @@ function Workshop() {
       {visibleTools.standard && <div className="tool-group object-tools" role="group" aria-label="Object tools">
         <ToolbarButton command={ribbon.web[5]} disabled={busy} />
         <ToolbarButton command={{ ...ribbon.fill[0], label: 'Fill Color' }} disabled={busy} />
-        <EditorMenu name="Arrange layers" icon={<RibbonIcon name="arrange" />} disabled={busy}>
+        <EditorMenu name="Arrange objects" icon={<RibbonIcon name="arrange" />} disabled={busy}>
           {classicMenus.find(([name]) => name === 'Arrange')[1].map(item => <CommandButton key={item.label} command={item} />)}
         </EditorMenu>
         <ToolbarButton command={{ ...contextHelpCommand, label: 'Context Help' }} disabled={busy} />
@@ -1473,28 +1560,63 @@ function Workshop() {
           {item.name}{item.saved !== item.history.current.project ? ' •' : ''}</button>)}
     </nav>
     <div className="editor" data-panel={panel} data-hide-layers={!layersVisible} data-hide-properties={!propertiesVisible}>
-      <aside className="layers-panel" aria-label="Objects" hidden={!layersVisible}>
-        <div className="panel-head"><h2>Objects</h2><span>{layers.length}</span></div>
+      <aside className="layers-panel" aria-label="Layers" hidden={!layersVisible}>
+        <div className="panel-head"><h2>Layers</h2>
+          <ToolbarButton command={command('New Layer', 'add', () => nameLayer(),
+            project.NamedLayers.length >= maxNamedLayers ? 'This picture has reached its layer limit.' : '')} disabled={busy} />
+        </div>
         <div className="add-tools">
-          <button onClick={() => photoInput.current.click()} disabled={busy || layers.length >= maxLayers}>＋ Photo</button>
-          <button onClick={() => addKind(Kind.Text)} disabled={busy || layers.length >= maxLayers}>＋ Text</button>
-          <select aria-label="Add shape" value="" disabled={busy || layers.length >= maxLayers}
+          <button onClick={() => photoInput.current.click()} disabled={busy || !!layerLimit}>＋ Photo</button>
+          <button onClick={() => addKind(Kind.Text)} disabled={busy || !!layerLimit}>＋ Text</button>
+          <select aria-label="Add shape" value="" disabled={busy || !!layerLimit}
             onChange={e => { if (e.target.value !== '') addKind(Number(e.target.value)); }}>
             <option value="">＋ Shape</option>
             {kinds.map(kind => <option key={kind} value={kind}>{kindNames[kind]}</option>)}
           </select>
         </div>
-        <EditorMenu name="Stock artwork" disabled={busy || layers.length >= maxLayers}>
+        <EditorMenu name="Stock artwork" disabled={busy || !!layerLimit}>
           {Object.keys(stock).map(name => <CommandButton key={name} command={{
             ...command(name, 'gallery', () => addStock(name)), preview: 'data:image/svg+xml;base64,' + svgBytes(stock[name])
           }} />)}
         </EditorMenu>
-        <ol className="layer-list" aria-label="Object stacking order">
-          {layers.map((item, index) => ({ item, index })).reverse().map(({ item, index }) => <li key={index}
+        <div className="layer-stack">
+          {project.NamedLayers.map((item, index) => ({ item, index })).reverse().map(({ item: container, index: layerIndex }) => {
+            const objects = layers.map((item, index) => ({ item, index })).filter(({ item }) => item.LayerId === container.Id).reverse();
+            return <section key={container.Id} className="named-layer" aria-label={'Layer ' + container.Name}>
+              <div className="named-layer-header" onDragOver={event => {
+                if (objectDrag.current && usableLayer(container)) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; }
+              }} onDrop={event => {
+                if (!objectDrag.current || !usableLayer(container)) return;
+                event.preventDefault();
+                const { indices, primary } = objectDrag.current;
+                objectDrag.current = null;
+                moveObjectsToLayer(container.Id, indices, primary);
+              }}>
+                <button type="button" className="named-layer-name" title={container.Name} aria-pressed={activeLayer.Id === container.Id}
+                  disabled={busy} onClick={() => { selectIndices([], -1, container.Id); setTool('Move'); }}>{container.Name}</button>
+                <ToolbarButton command={command((container.Visible ? 'Hide ' : 'Show ') + container.Name,
+                  container.Visible ? 'eye' : 'eyeOff', () => updateNamedLayer(container.Id, { Visible: !container.Visible }))} disabled={busy} />
+                <ToolbarButton command={command((container.Locked ? 'Unlock ' : 'Lock ') + container.Name,
+                  container.Locked ? 'lock' : 'unlock', () => updateNamedLayer(container.Id, { Locked: !container.Locked }))} disabled={busy} />
+                <EditorMenu name={'Actions for ' + container.Name} icon={<RibbonIcon name="more" />} disabled={busy}>
+                  {[
+                    command('Rename Layer', 'edit', () => nameLayer(container.Id)),
+                    command('Raise Layer', 'arrange', () => moveNamedLayer(container.Id, 1),
+                      layerIndex === project.NamedLayers.length - 1 ? 'This layer is already at the front.' : ''),
+                    command('Lower Layer', 'arrange', () => moveNamedLayer(container.Id, -1),
+                      !layerIndex ? 'This layer is already at the back.' : ''),
+                    command('Delete Empty Layer', 'erase', () => deleteNamedLayer(container.Id),
+                      objects.length || project.NamedLayers.length === 1 ? 'Move its objects to another layer first.' : '')
+                  ].map(item => <CommandButton key={item.label} command={item} />)}
+                </EditorMenu>
+              </div>
+              <ol className="layer-list" aria-label="Object stacking order">
+              {objects.map(({ item, index }) => <li key={index}
             onDragOver={event => { if (objectDrag.current) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }}
             onDrop={event => dropObject(event, index)}>
             <button aria-pressed={selection.includes(index)} className={!item.Visible ? 'layer-hidden' : ''}
-              draggable={!busy} title={item.Group ? 'Grouped object. Alt-click to edit this object on its own.' : 'Select object. Drag to change stacking order.'}
+              disabled={busy || !usableLayer(container)} draggable={!busy && usableLayer(container)}
+              title={item.Group ? 'Grouped object. Alt-click to edit this object on its own.' : 'Select object. Drag to change stacking order or layer.'}
               onClick={event => select(index, event.shiftKey || event.ctrlKey || event.metaKey, event.altKey)}
               onDragStart={event => {
                 objectDrag.current = { primary: index, indices: objectIndices(index, event.altKey) };
@@ -1506,8 +1628,18 @@ function Workshop() {
               {item.Group && <span className="object-group-icon" aria-hidden="true"><RibbonIcon name="clone" /></span>}
             </button>
           </li>)}
-        </ol>
+              </ol>
+            </section>;
+          })}
+        </div>
         {!layers.length && <p className="panel-empty">Add a photo, text, or a shape.</p>}
+        {project.NamedLayers.length > 1 && <label className="field move-to-layer">Move selection to layer
+          <select value="" disabled={busy || !layer} onChange={event => moveObjectsToLayer(event.target.value)}>
+            <option value="" disabled>Choose layer</option>
+            {project.NamedLayers.slice().reverse().filter(item => usableLayer(item) && selection.some(index => layers[index].LayerId !== item.Id))
+              .map(item => <option key={item.Id} value={item.Id}>{item.Name}</option>)}
+          </select>
+        </label>}
         <div className="layer-actions">
           <button onClick={() => reorder(1)} disabled={!layer || selected === layers.length - 1 || busy}>Raise</button>
           <button onClick={() => reorder(-1)} disabled={selected <= 0 || busy}>Lower</button>
@@ -1560,7 +1692,8 @@ function Workshop() {
           </>} />
       </aside>
       <div className="panel-tabs" role="group" aria-label="Editor panels">
-        {['Layers', 'Properties'].map(name => <button key={name} aria-pressed={panel === name} onClick={() => setPanel(name)}>{name}</button>)}
+        {['Layers', 'Properties'].map(name => <button key={name} aria-pressed={panel === name}
+          onClick={() => setPanel(name)}>{name}</button>)}
       </div>
     </div>
     <footer className="statusbar">
@@ -1606,10 +1739,6 @@ function Workshop() {
       <Property label="Image data URL" value={sourceUrl} onChange={setSourceUrl} />
       <button className="accent" disabled={!sourceUrl.trim() || busy} onClick={() => importWebImage()}>Open web image</button>
     </Dialog>}
-    {dialog === 'Scan Picture' && <Dialog title={dialog} close={closeDialog}>
-      <p>Open an image saved by your scanner.</p>
-      <button type="button" onClick={() => { closeDialog(); openInput.current.click(); }}>Choose scanned image</button>
-    </Dialog>}
     {dialog === 'Save for Use In' && <Dialog title={dialog} close={closeDialog}>
       <CommandButton command={command('Web page with links', 'web', () => openExport('html'))} />
       <CommandButton command={command('Image for a document or slide', 'retouch', () => openExport('png'))} />
@@ -1622,7 +1751,7 @@ function Workshop() {
       <CommandButton command={command('Choose a folder', 'open', () => { closeDialog(); folderInput.current.click(); })} />
     </Dialog>}
     {dialog === 'Effect Presets' && <Dialog title={dialog} close={closeDialog}>
-      <p>Load a Canvas Workshop effects JSON file to apply a saved effect stack to the selected layer. Windows DLL plug-ins require a native Windows editor.</p>
+      <p>Load a Canvas Workshop effects JSON file to apply a saved effect stack to the selected object. Windows DLL plug-ins require a native Windows editor.</p>
       <label className="field">Import effect preset<input type="file" accept=".json" disabled={!layer || busy} onChange={importEffectPreset} /></label>
       <button type="button" disabled={!layer || busy} onClick={() => run(() => deliver(new Blob([JSON.stringify({
         format: 'canvas-workshop-effects', effects: layer.Effects
@@ -1645,7 +1774,7 @@ function Workshop() {
       <ol className="tutorial-steps">
         <li>Open Coastal Field Day from File → Open Examples. Each picture element opens as a layer.</li>
         <li>Add editable text with the Text ribbon. Use Designer Text to apply a style while keeping the words editable.</li>
-        <li>Select a picture layer and use Crop &amp; size → Cut Out. Draw the mask and choose where the copy goes.</li>
+        <li>Select an image object and use Crop &amp; size → Cut Out. Draw the mask and choose where the copy goes.</li>
         <li>Save the project and use Output → Save for Use In to create a finished image.</li>
       </ol>
       <button className="accent" onClick={() => { openExample(examples[1]); closeDialog(); }}>Open Coastal Field Day</button>
@@ -1658,6 +1787,12 @@ function Workshop() {
         formatting: 'Formatting toolbar', history: 'History buttons', zoom: 'Quick zoom controls' })
         .map(([key, label]) => <Property key={key} type="checkbox" label={label} value={visibleTools[key]}
           onChange={value => setVisibleTools(current => ({ ...current, [key]: value }))} />)}
+    </Dialog>}
+    {['New Layer','Rename Layer'].includes(dialog) && <Dialog title={dialog} close={closeDialog}>
+      <form onSubmit={event => event.preventDefault()} onKeyDown={event => submitOnEnter(event, saveLayerName)}>
+        <Property label="Layer name" value={layerDraft} onChange={setLayerDraft} required maxLength={100} />
+        <button type="button" className="accent" onClick={saveLayerName}>Save Layer</button>
+      </form>
     </Dialog>}
     {['Preferences','Background and guides','Picture properties'].includes(dialog) && <CanvasOptions key={dialog}
       mode={dialog} project={project} defaults={defaults} close={closeDialog} save={saveOptions} fit={fitContent}
@@ -1705,12 +1840,12 @@ function Workshop() {
     {dialog === 'Format support' && <Dialog title={dialog} close={closeDialog}>
       <p>Editable projects use .canvaswork. Import uses the browser decoders for PNG, JPEG, WebP, GIF first frame, BMP, ICO and AVIF. SVG import preserves supported local vector markup as an image layer.</p>
       <p>PhotoDraw and Picture It! MIX import reads the saved thumbnail as one image layer. Full-size reconstruction, legacy effects and writing MIX are unavailable.</p>
-      <p>Export PNG, JPEG, BMP, TIFF, GIF or offline HTML. Print layouts export as HTML for local printing. Scanner and camera files can be opened after capture through your device software.</p>
+      <p>Export PNG, JPEG, BMP, TIFF, GIF or offline HTML. Print layouts export as HTML for local printing.</p>
       <p>Export an image file to insert into a document or use as a slide background. Remote destinations, additional legacy graphics filters and Windows effect plug-ins require their original host.</p>
     </Dialog>}
     {dialog === 'Shortcuts' && <Dialog title={dialog} close={closeDialog}>
-      <p>Ctrl+A selects all. Ctrl+C, X and V copy, cut and paste editable layers between open projects. Ctrl+D duplicates, Ctrl+G groups, and Ctrl+Shift+G ungroups.</p>
-      <p>F2 and F3 toggle panels. Shift-click adds an object or group. Alt-click selects one object inside a group. Drag an Object List row to reorder it.</p>
+      <p>Ctrl+A selects all editable objects. Ctrl+C, X and V copy, cut and paste objects between open projects. Ctrl+D duplicates, Ctrl+G groups, and Ctrl+Shift+G ungroups.</p>
+      <p>F2 and F3 toggle panels. Shift-click adds an object or group. Alt-click selects one object inside a group. Drag an object row to reorder it or move it to another visible, unlocked layer.</p>
       <p>Drag a corner to resize proportionally, an edge to resize on one axis, or the round handle to rotate. Ctrl-drag resizes around the centre.</p>
       <p>Ctrl+Z undoes an edit. Ctrl+Y redoes it. Escape cancels the current gesture or preview.</p>
     </Dialog>}

@@ -7,6 +7,8 @@ export const maxSide = 8192;
 export const maxPixels = 24_000_000;
 export const maxFile = 160 * 1024 * 1024;
 export const maxLayers = 250;
+export const maxNamedLayers = 64;
+const defaultNamedLayer = { Id: 'layer-1', Name: 'Layer 1', Visible: true, Locked: false };
 export const maxPoints = 4096;
 const maxImage = 45 * 1024 * 1024;
 const number = (minimum, maximum) => z.number().min(minimum).max(maximum);
@@ -73,6 +75,7 @@ const layerSchema = z.object({
   Appearance: appearance.prefault({}), Typography: typography.prefault({}), Photo: photo.prefault({}),
   Transform: transform.prefault({}), Brush: brush.prefault({}), Web: web.prefault({}),
   Group: z.string().max(100).nullable().default(null),
+  LayerId: z.string().min(1).max(100).nullable().default(null),
   Masks: z.array(masks).max(20).default([]),
   Effects: z.array(z.object({ Name: z.enum(effectNames), Amount: number(0, 1),
     Color: color.default('#D18B55'), Angle: number(-360, 360).default(45),
@@ -93,12 +96,16 @@ const projectSchema = z.object({
   Guides: z.object({ X: z.array(number(-maxSide, maxSide)).max(50).default([]),
     Y: z.array(number(-maxSide, maxSide)).max(50).default([]) }).prefault({}),
   Width: number(1, maxSide).int(), Height: number(1, maxSide).int(),
-  Background: color, Layers: z.array(layerSchema).max(maxLayers)
+  Background: color, Layers: z.array(layerSchema).max(maxLayers),
+  NamedLayers: z.array(z.object({ Id: z.string().min(1).max(100), Name: z.string().trim().min(1).max(100),
+    Visible: z.boolean().default(true), Locked: z.boolean().default(false) })).min(1).max(maxNamedLayers)
+    .refine(items => new Set(items.map(item => item.Id)).size === items.length, 'Layer IDs must be unique.')
+    .default([defaultNamedLayer])
 }).refine(project => project.Width * project.Height <= maxPixels, { message: 'Canvas exceeds 24 megapixels.' });
 
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 export const blank = (Width = 1200, Height = 800, Background = '#FFFFFF') => ({
-  Version: 2, Width, Height, Background, Resolution: 96, Units: 'px', Layers: [],
+  Version: 2, Width, Height, Background, Resolution: 96, Units: 'px', Layers: [], NamedLayers: [{ ...defaultNamedLayer }],
   Backdrop: { Style: 'solid', Image: null, Tile: false, Scale: 1 }, Guides: { X: [], Y: [] },
   Metadata: { Title: '', Author: '', Keywords: '', Comments: '', Custom: {} }
 });
@@ -121,7 +128,24 @@ export function parseProject(value) {
     const issue = parsed.error.issues[0];
     throw Error(issue.path.length ? 'Invalid project field ' + issue.path.join(' / ') + '.' : issue.message);
   }
-  return parsed.data;
+  const project = parsed.data;
+  const ids = new Set(project.NamedLayers.map(item => item.Id));
+  return { ...project, Layers: project.Layers.map(item => ids.has(item.LayerId) ? item :
+    { ...item, LayerId: project.NamedLayers[0].Id }) };
+}
+export function namedLayer(project, id) {
+  const named = project.NamedLayers ?? [defaultNamedLayer];
+  return named.find(layer => layer.Id === id) ?? named[0];
+}
+export function canEditObject(project, item) {
+  if (!item) return false;
+  const layer = namedLayer(project, item.LayerId);
+  return layer.Visible && !layer.Locked;
+}
+export function objectOrder(project) {
+  const ranks = new Map(project.NamedLayers?.map((layer, i) => [layer.Id, i]));
+  return project.Layers.map((_, i) => i).sort((a, b) =>
+    (ranks.get(project.Layers[a].LayerId) ?? 0) - (ranks.get(project.Layers[b].LayerId) ?? 0));
 }
 export function resize(project, width, height, background, left, top) {
   return parseProject({ ...project, Width: width, Height: height, Background: background,

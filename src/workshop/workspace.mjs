@@ -1,4 +1,4 @@
-import { blank, clamp, maxSide } from './model.mjs';
+import { blank, clamp, maxSide, objectOrder } from './model.mjs';
 
 export const paperSizes = {
   'Default canvas': [1200, 800], 'A4 paper': [794, 1123], 'US Letter': [816, 1056],
@@ -45,10 +45,10 @@ export function fitPicture(project) {
     ...layer, X: layer.X - box.X + (project.Width - width * scale) / 2, Y: layer.Y - box.Y + (project.Height - height * scale) / 2
   })) };
 }
-export function rotateLayers(layers, indices, angle) {
-  const box = bounds(indices.map(index => layers[index]));
-  if (!box) return layers;
-  const centerX = (box.X + box.Right) / 2, centerY = (box.Y + box.Bottom) / 2;
+export function rotateLayers(layers, indices, angle, pivot) {
+  if (!indices.length) return layers;
+  const box = pivot ? null : bounds(indices.map(index => layers[index]));
+  const centerX = pivot?.X ?? (box.X + box.Right) / 2, centerY = pivot?.Y ?? (box.Y + box.Bottom) / 2;
   const cosine = Math.cos(angle * Math.PI / 180), sine = Math.sin(angle * Math.PI / 180);
   return layers.map((layer, index) => {
     if (!indices.includes(index)) return layer;
@@ -59,12 +59,12 @@ export function rotateLayers(layers, indices, angle) {
   });
 }
 export function selectionProject(project, selection) {
-  const layers = project.Layers.filter((_, index) => selection.includes(index));
+  const layers = objectOrder(project).filter(index => selection.includes(index)).map(index => project.Layers[index]);
   const box = bounds(layers);
   if (!box) throw Error('Select a layer to export.');
   const Width = Math.max(1, box.Right - box.X), Height = Math.max(1, box.Bottom - box.Y);
   return { ...blank(Width, Height, '#00FFFFFF'), Resolution: project.Resolution,
-    Layers: layers.map(layer => ({ ...layer, X: layer.X - box.X, Y: layer.Y - box.Y })) };
+    Layers: layers.map(layer => ({ ...layer, LayerId: null, X: layer.X - box.X, Y: layer.Y - box.Y })) };
 }
 export function arrangeLayers(project, selection, operation, relative) {
   const set = new Set(selection), layers = project.Layers;

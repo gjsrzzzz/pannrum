@@ -1,4 +1,4 @@
-import { Kind, inversePoint } from './model.mjs';
+import { Kind, inversePoint, namedLayer, objectOrder } from './model.mjs';
 import { adjustImage, finishLayer } from './pixels.mjs';
 import { selectionFrame, selectionHandles } from './selection.mjs';
 import { localToWorld } from './workspace.mjs';
@@ -318,7 +318,9 @@ export function paint(ctx, project, images, options = {}) {
     for (let y = grid; y < project.Height; y += grid) { ctx.moveTo(0, y); ctx.lineTo(project.Width, y); }
     ctx.stroke();
   }
-  for (const layer of project.Layers) if (layer.Visible && layer.Opacity > 0) {
+  for (const index of objectOrder(project)) {
+    const layer = project.Layers[index];
+    if (!layer.Visible || !namedLayer(project, layer.LayerId).Visible || layer.Opacity <= 0) continue;
     let animated = layer;
     if (time !== undefined) {
       const phase = time * 2 * Math.PI;

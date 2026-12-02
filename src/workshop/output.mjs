@@ -1,5 +1,6 @@
 import { renderImage } from './files.mjs';
 import { selectionProject } from './workspace.mjs';
+import { namedLayer, objectOrder } from './model.mjs';
 
 const escape = value => String(value).replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -21,8 +22,9 @@ export const dataUrl = blob => new Promise((resolve, reject) => {
 export async function webPage(project) {
   const image = await dataUrl(await renderImage(project, 'png'));
   const overlays = [], slices = [];
-  for (const [index, layer] of project.Layers.entries()) {
-    if (!layer.Visible) continue;
+  for (const index of objectOrder(project)) {
+    const layer = project.Layers[index];
+    if (!layer.Visible || !namedLayer(project, layer.LayerId).Visible) continue;
     const link = safeLink(layer.Web.Link);
     const position = `left:${layer.X / project.Width * 100}%;top:${layer.Y / project.Height * 100}%;width:${layer.Width / project.Width * 100}%;height:${layer.Height / project.Height * 100}%;transform:rotate(${layer.Angle}deg)`;
     if (link) overlays.push(`<a class="${layer.Web.Rollover}" href="${escape(link)}" aria-label="${escape(layer.Name)}" style="${position}"></a>`);

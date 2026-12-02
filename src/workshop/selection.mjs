@@ -50,7 +50,8 @@ export function resizeSelection(layers, indices, frame, handle, start, point, ce
     return layers.map((item, index) => indices.includes(index) ? limitPosition(
       scaleLayers([item], width / frame.Width, height / frame.Height, anchor.X, anchor.Y)[0]) : item);
   }
-  const next = { ...layers[indices[0]], Width: width, Height: height };
+  const [next] = scaleLayers([layers[indices[0]]], width / frame.Width, height / frame.Height,
+    frame.X, frame.Y);
   const shifted = localToWorld({ ...frame, Width: width, Height: height }, target);
   return layers.map((item, index) => index === indices[0] ?
     limitPosition({ ...next, X: next.X + anchor.X - shifted.X, Y: next.Y + anchor.Y - shifted.Y }) : item);
@@ -63,6 +64,6 @@ function limitPosition(layer) {
 export function rotateSelection(layers, indices, frame, start, point) {
   const cx = frame.X + frame.Width / 2, cy = frame.Y + frame.Height / 2;
   const delta = (Math.atan2(point.Y - cy, point.X - cx) - Math.atan2(start.Y - cy, start.X - cx)) * 180 / Math.PI;
-  if (frame.multiple) return rotateLayers(layers, indices, delta);
+  if (frame.multiple) return rotateLayers(layers, indices, delta, { X: cx, Y: cy });
   return layers.map((item, i) => i === indices[0] ? { ...item, Angle: (item.Angle + delta) % 360 } : item);
 }
