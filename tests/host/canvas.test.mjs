@@ -318,6 +318,9 @@ test('the chat plugin picker opens Canvas Workshop and routes simulated create a
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(h.launch.url);
   await page.getByRole('combobox', { name: 'AI connection' }).getByRole('option', { name: 'Simulated chat' }).waitFor({ state: 'attached' });
+  await page.getByRole('button', { name: 'Plugins & skills' }).click();
+  assert.equal(await page.getByRole('checkbox', { name: 'Use this plugin in this chat', exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
   const message = page.getByRole('textbox', { name: 'Message' });
   const card = page.frameLocator('#app-container iframe');
   const picker = page.getByRole('listbox', { name: 'Plugins' });

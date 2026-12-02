@@ -27,6 +27,7 @@ test('plugin commands accept a space after the at sign in offline chat', async (
     message: '@ pannrum christmas citation tell me about the reader', pluginIds: []
   }, event => events.push(event));
   assert.equal(result.messages.at(-1).text, 'Page 7 · The Reader');
+  assert.deepEqual(result.pluginIds, []);
   assert.equal(events.find(event => event.type === 'tool-result')?.resourceUri, 'ui://christmas-citation/viewer.html');
 });
 

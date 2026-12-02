@@ -1,10 +1,10 @@
 import { AppBridge, PostMessageTransport } from '@modelcontextprotocol/ext-apps/app-bridge';
+import { findPluginCommand } from './plugin-command.js';
 const $ = id => document.getElementById(id);
 const api = async (url, body) => { const response = await fetch(url, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const value = await response.json(); if (!response.ok) throw Error(value.message ?? 'The local operation failed.'); return value; };
 const guarded = (fn, errorId = 'error') => async (...args) => { try { $(errorId).textContent = ''; return await fn(...args); } catch (error) { $(errorId).textContent = error.message; } };
 let state, chatId, currentWorkspace, sendingWorkspace, running = false, deleting = false, historyRequest = 0;
 let trashRenderTimer;
-let chosenPlugins, chosenSkills;
 const workshopId = 'canvas-workshop';
 const workspaces = new Map();
 const messageInput = $('message'), pluginPicker = $('plugin-picker');
@@ -106,7 +106,6 @@ function workspaceFor(id, saved, storage) {
   }
   const workspace = {
     id, active, apps, request: 0, persisted: Boolean(saved),
-    plugins: new Set(storage?.plugins ?? saved?.pluginIds ?? [workshopId]),
     skills: new Set(storage?.skills ?? saved?.skillIds ?? [workshopId + '/' + workshopId])
   };
   workspaces.set(id, workspace);
@@ -118,8 +117,8 @@ function workspaceUrl(id) { return '/api/host/history/workspace?' + new URLSearc
 async function rememberWorkspace(workspace) {
   if (!workspace.persisted) return;
   const save = async () => {
-    const { id, active, apps, plugins, skills } = workspace;
-    try { await api(workspaceUrl(id), { active, apps: [...apps], plugins: [...plugins], skills: [...skills] }); }
+    const { id, active, apps, skills } = workspace;
+    try { await api(workspaceUrl(id), { active, apps: [...apps], skills: [...skills] }); }
     catch {
       if (workspace === currentWorkspace && apps.get(workshopId)?.snapshot)
         $('error').textContent = 'Pannrum could not save the canvas for this chat. Export the project to keep a copy.';
@@ -135,8 +134,6 @@ function switchWorkspace(id, saved, storage) {
   const previous = currentWorkspace;
   chatId = id;
   currentWorkspace = workspaceFor(id, saved, storage);
-  chosenPlugins = currentWorkspace.plugins;
-  chosenSkills = currentWorkspace.skills;
   syncWorkspace();
   if (previous && previous !== currentWorkspace && previous !== sendingWorkspace) {
     previous.request++;
@@ -189,7 +186,7 @@ async function loadChat(id) {
     $('error').textContent = 'This chat’s plugin is unavailable.';
     return;
   }
-  const view = await openPlugin(selected, selected.active, undefined, { restoring: true });
+  const view = await openPlugin(selected, selected.active);
   if (view?.restorePending) {
     try { await readyBridge(selected, view); }
     catch (error) {
@@ -383,7 +380,7 @@ async function closeApp() {
   workspace.active = null;
   await retireView(workspace);
 }
-async function openPlugin(workspace, id, resultEvent, { restoring = false } = {}) {
+async function openPlugin(workspace, id, resultEvent) {
   const current = workspace.view;
   if (current?.id === id && (!resultEvent || current.record.resourceUri === resultEvent.resourceUri)) {
     if (resultEvent) {
@@ -410,10 +407,6 @@ async function openPlugin(workspace, id, resultEvent, { restoring = false } = {}
   if (!resultEvent && id === workshopId && saved?.resourceUri && saved.resourceUri !== resource.uri) delete record.result;
   workspace.apps.set(id, record);
   workspace.active = id;
-  if (!restoring) {
-    workspace.plugins.add(id);
-    state.plugins.find(plugin => plugin.id === id)?.skills.forEach(skill => workspace.skills.add(id + '/' + skill.name));
-  }
   const iframe = document.createElement('iframe');
   iframe.title = state.plugins.find(plugin => plugin.id === id)?.name ?? id;
   iframe.setAttribute('sandbox', id === workshopId ? 'allow-scripts allow-downloads' : 'allow-scripts');
@@ -535,8 +528,13 @@ async function send() {
   const tick = () => { $('query').textContent = sendingChat !== chatId ? 'Finishing a reply in another chat…' : `${stage} · ${((performance.now() - started) / 1000).toFixed(1)}s${tokens.estimatedInputTokens ? ` · Estimated input ${tokens.estimatedInputTokens.toLocaleString()} / output ${tokens.estimatedOutputTokens.toLocaleString()} tokens` : ''}`; };
   tick(); const timer = setInterval(tick, 250);
   try {
-    const enabled = [...chosenPlugins].filter(id => state.plugins.some(p => p.id === id && p.enabled));
-    const response = await fetch('/api/host/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId: sendingChat, message, pluginIds: enabled, skillIds: [...chosenSkills].filter(id => enabled.includes(id.split('/')[0])), profileId: $('connection').value || undefined, mode: $('mode').value, uiContext: Object.fromEntries(enabled.filter(id => workspace.apps.get(id)?.context).map(id => [id, workspace.apps.get(id).context])) }) });
+    const defaultPlugin = [workspace.active, workshopId].find(id => state.plugins.some(plugin => plugin.id === id && plugin.enabled));
+    const enabled = defaultPlugin ? [defaultPlugin] : [];
+    const mentioned = findPluginCommand(message, () => state.plugins)?.plugin;
+    const contextIds = mentioned?.enabled ? [mentioned.id] : enabled;
+    const uiContext = Object.fromEntries(contextIds.filter(id => workspace.apps.get(id)?.context)
+      .map(id => [id, workspace.apps.get(id).context]));
+    const response = await fetch('/api/host/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId: sendingChat, message, pluginIds: enabled, skillIds: [...workspace.skills].filter(id => enabled.includes(id.split('/')[0])), profileId: $('connection').value || undefined, mode: $('mode').value, uiContext }) });
     if (!response.ok) { const failure = await response.json(); throw Error(failure.message); }
     const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = '';
     const event = async value => {
@@ -734,13 +732,31 @@ $('profile-form').onsubmit = guarded(async event => {
 $('remove-profile').onclick = guarded(async () => { if ($('edit-profile').value) await api('/api/host/profile/remove', { id: $('edit-profile').value }); $('settings').close(); await refresh(); }, 'profile-error');
 function pluginSettings() {
   $('plugin-settings').replaceChildren();
+  const workspace = currentWorkspace;
   for (const plugin of state.plugins) {
     const section = document.createElement('div'); section.className = 'plugin-setting'; const label = document.createElement('label'), checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = plugin.enabled;
-    checkbox.onchange = guarded(async () => { await api('/api/host/plugins/change', { id: plugin.id, enabled: checkbox.checked }); if (!checkbox.checked) { chosenPlugins.delete(plugin.id); for (const id of chosenSkills) if (id.startsWith(plugin.id + '/')) chosenSkills.delete(id); if (currentWorkspace.active === plugin.id) await closeApp(); } else chosenPlugins.add(plugin.id); await refresh(); pluginSettings(); });
+    checkbox.onchange = guarded(async () => {
+      await api('/api/host/plugins/change', { id: plugin.id, enabled: checkbox.checked });
+      if (!checkbox.checked && currentWorkspace.active === plugin.id) await closeApp();
+      await refresh();
+      pluginSettings();
+    });
     label.append(checkbox, `${plugin.name} · ${plugin.version} · ${plugin.author}`); section.append(label);
-    const toolLabel = document.createElement('label'), toolCheck = document.createElement('input'); toolCheck.type = 'checkbox'; toolCheck.checked = chosenPlugins.has(plugin.id); toolCheck.disabled = !plugin.enabled; toolCheck.onchange = () => { if (toolCheck.checked) chosenPlugins.add(plugin.id); else { chosenPlugins.delete(plugin.id); for (const id of chosenSkills) if (id.startsWith(plugin.id + '/')) chosenSkills.delete(id); } pluginSettings(); }; toolLabel.append(toolCheck, 'Use this plugin in this chat'); section.append(toolLabel);
-    for (const skill of plugin.skills) { const label = document.createElement('label'), check = document.createElement('input'); label.className = 'skill'; check.type = 'checkbox'; check.checked = chosenSkills.has(`${plugin.id}/${skill.name}`); check.disabled = !plugin.enabled || !chosenPlugins.has(plugin.id); check.onchange = () => { const id = `${plugin.id}/${skill.name}`; if (check.checked) chosenSkills.add(id); else chosenSkills.delete(id); }; label.append(check, skill.name + ' — ' + skill.description); section.append(label); }
-    if (!plugin.bundled) { const remove = document.createElement('button'); remove.textContent = 'Remove plugin'; remove.onclick = guarded(async () => { await api('/api/host/plugins/change', { id: plugin.id, remove: true }); chosenPlugins.delete(plugin.id); if (currentWorkspace.active === plugin.id) await closeApp(); await refresh(); pluginSettings(); }); section.append(remove); }
+    for (const skill of plugin.skills) {
+      const label = document.createElement('label'), check = document.createElement('input');
+      const id = `${plugin.id}/${skill.name}`;
+      label.className = 'skill';
+      check.type = 'checkbox';
+      check.checked = workspace.skills.has(id);
+      check.disabled = !plugin.enabled;
+      check.onchange = () => {
+        if (check.checked) workspace.skills.add(id); else workspace.skills.delete(id);
+        void rememberWorkspace(workspace);
+      };
+      label.append(check, skill.name + ' — ' + skill.description);
+      section.append(label);
+    }
+    if (!plugin.bundled) { const remove = document.createElement('button'); remove.textContent = 'Remove plugin'; remove.onclick = guarded(async () => { await api('/api/host/plugins/change', { id: plugin.id, remove: true }); if (currentWorkspace.active === plugin.id) await closeApp(); await refresh(); pluginSettings(); }); section.append(remove); }
     $('plugin-settings').append(section);
   }
 }
