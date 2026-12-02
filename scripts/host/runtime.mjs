@@ -209,7 +209,7 @@ const server = http.createServer(async (req, res) => {
     } else {
       const name = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname), file = path.resolve(publicRoot, '.' + name);
       if (!file.startsWith(publicRoot + path.sep)) throw Error('Invalid asset path.');
-      const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+      const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.ico': 'image/x-icon' };
       response = new Response(await fs.readFile(file), { headers: { 'Content-Type': mime[path.extname(file)] ?? 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' } });
     }
     res.writeHead(response.status, Object.fromEntries(response.headers)); if (response.body) Readable.fromWeb(response.body).pipe(res); else res.end();

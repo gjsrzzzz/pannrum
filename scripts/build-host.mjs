@@ -27,6 +27,7 @@ await Promise.all([
   fs.writeFile('dist/card.html', html),
   fs.writeFile('dist/card.json', JSON.stringify({ revision }) + '\n'),
   ...['index.html', 'host.css'].map(name => fs.copyFile(path.join('src/host', name), path.join(hostPublic, name))),
+  fs.copyFile('src-tauri/icons/icon.ico', path.join(hostPublic, 'favicon.ico')),
   fs.cp('plugins/canvas-workshop', plugin, { recursive: true })
 ]);
 const files = {};

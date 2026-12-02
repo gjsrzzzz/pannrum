@@ -20,6 +20,9 @@
     "targets": ["nsis"],
     "resources": { "resources/": "runtime/" },
     "icon": ["icons/icon.png", "icons/icon.ico"],
-    "windows": { "webviewInstallMode": { "type": "downloadBootstrapper" } }
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": { "installerIcon": "icons/icon.ico" }
+    }
   }
 }
