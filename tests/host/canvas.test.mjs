@@ -149,7 +149,10 @@ test('new chats clear the draft and deleted chats can be undone from the Recycle
   const { value: state } = await h.call('/api/host/state');
   const id = state.chats[0].id;
   await message.fill('A draft that belongs to the first chat');
-  await page.getByRole('button', { name: 'New chat', exact: true }).click();
+  await page.getByRole('main', { name: 'Chat assistant' }).getByRole('button', { name: 'New chat', exact: true }).click();
+  const newEntry = page.locator('#history').getByRole('button', { name: 'New chat', exact: true });
+  await newEntry.waitFor();
+  assert.equal(await newEntry.getAttribute('aria-current'), 'true');
   assert.equal(await message.inputValue(), '');
   await page.getByRole('heading', { name: 'Your local workspace' }).waitFor();
   await message.fill('Second conversation');
@@ -172,6 +175,34 @@ test('new chats clear the draft and deleted chats can be undone from the Recycle
   await page.getByText('The Recycle Bin is empty.').waitFor();
   await page.getByRole('button', { name: 'Second conversation', exact: true }).click();
   await page.getByRole('log').getByText('Second conversation', { exact: true }).waitFor();
+});
+
+test('a new chat appears immediately while an earlier reply is still in progress', { timeout: 30000 }, async t => {
+  const h = await harness(t);
+  const browser = await chromium.launch({ executablePath: edge, headless: true, chromiumSandbox: false });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
+  const pending = Promise.withResolvers(), resume = Promise.withResolvers();
+  await page.route('**/api/host/chat', async route => {
+    pending.resolve();
+    await resume.promise;
+    await route.continue();
+  });
+  await page.goto(h.launch.url);
+  await page.getByRole('combobox', { name: 'AI connection' }).getByRole('option', { name: 'Simulated chat' }).waitFor({ state: 'attached' });
+  const message = page.getByRole('textbox', { name: 'Message' });
+  await message.fill('Earlier conversation');
+  await message.press('Enter');
+  try {
+    await pending.promise;
+    await page.getByRole('main', { name: 'Chat assistant' }).getByRole('button', { name: 'New chat', exact: true }).click();
+    await page.locator('#history').getByRole('button', { name: 'New chat', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Your local workspace' }).waitFor();
+  } finally { resume.resolve(); }
+  await page.locator('#history').getByRole('button', { name: 'Earlier conversation', exact: true }).waitFor();
+  assert.equal(await page.getByRole('log').getByText('Earlier conversation', { exact: true }).count(), 0);
+  await page.reload();
+  await page.locator('#history').getByRole('button', { name: 'New chat', exact: true }).waitFor();
 });
 
 test('the chat plugin picker opens Canvas Workshop and routes simulated create and edit prompts', { timeout: 45000 }, async t => {

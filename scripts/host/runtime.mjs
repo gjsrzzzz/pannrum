@@ -111,6 +111,14 @@ const server = http.createServer(async (req, res) => {
       const body = await readJson(request); response = json(await plugins.call(body.id, body.name, body.arguments));
     } else if (url.pathname === '/api/host/context' && req.method === 'POST') {
       const { id, value } = await readJson(request, 24000); if (!plugins.plugins.get(id)?.enabled) throw Error('Unknown active plugin.'); context[id] = value; response = json({});
+    } else if (url.pathname === '/api/host/history/create' && req.method === 'POST') {
+      const entry = { id: randomUUID(), title: 'New chat', updatedAt: new Date().toISOString() };
+      await store.transaction(async tx => {
+        await tx.put('host/chat/' + entry.id, { ...entry, items: [], messages: [] });
+        const index = await tx.get('host/chats') ?? [];
+        await tx.put('host/chats', [entry, ...index]);
+      });
+      response = json({ chat: entry }, 201);
     } else if (url.pathname === '/api/host/history') {
       const id = url.searchParams.get('id'); if (!/^[\w-]{8,80}$/.test(id ?? '')) throw Error('Invalid chat ID.');
       if ((await trash.entries()).some(chat => chat.id === id)) throw Error('Restore this chat from the Recycle Bin first.');

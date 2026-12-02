@@ -157,7 +157,7 @@ export class HostChat {
     if (!reply) throw Error('Stopped after ten model rounds. Completed local actions remain saved; review the plugin before continuing.');
     metrics.durationMs = Math.round(performance.now() - start);
     const messages = [...old.messages, { role: 'user', text: message }, { role: 'assistant', text: reply, query: metrics, events }];
-    const saved = { ...old, items, messages, queryMode: mode, profileId: profile?.id ?? 'simulated', pluginIds, skillIds, updatedAt: new Date().toISOString() };
+    const saved = { ...old, title: old.messages.length ? old.title : message.trim().slice(0, 70), items, messages, queryMode: mode, profileId: profile?.id ?? 'simulated', pluginIds, skillIds, updatedAt: new Date().toISOString() };
     await this.store.transaction(async tx => {
       await tx.put('host/chat/' + chatId, saved);
       const index = await tx.get('host/chats') ?? [];

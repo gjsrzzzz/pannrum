@@ -79,12 +79,24 @@ function clearComposer() {
   closePluginPicker();
   updateComposer();
 }
-function newChat() {
+function newChat(id = crypto.randomUUID()) {
   historyRequest++;
-  chatId = crypto.randomUUID();
+  chatId = id;
   $('messages').replaceChildren($('chat-welcome').content.cloneNode(true));
   clearComposer();
   markActiveChat();
+}
+async function createChat() {
+  const button = $('new-chat');
+  button.disabled = true;
+  try {
+    const { chat } = await api('/api/host/history/create', {});
+    state.chats = [chat, ...state.chats.filter(item => item.id !== chat.id)];
+    newChat(chat.id);
+    renderHistory();
+    if (document.body.classList.contains('fullscreen')) display('inline');
+    messageInput.focus();
+  } finally { button.disabled = false; }
 }
 async function loadChat(id) {
   if (running) return;
@@ -93,7 +105,8 @@ async function loadChat(id) {
   if (request !== historyRequest || running) return;
   chatId = id;
   clearComposer();
-  $('messages').replaceChildren();
+  if (saved.messages.length) $('messages').replaceChildren();
+  else $('messages').replaceChildren($('chat-welcome').content.cloneNode(true));
   for (const message of saved.messages) bubble(message.role, message.text, message.query);
   if (saved.pluginIds) chosenPlugins = new Set(saved.pluginIds);
   if (saved.skillIds) chosenSkills = new Set(saved.skillIds);
@@ -271,34 +284,35 @@ async function callAppTool(value) {
 async function send() {
   if (running || deleting || !$('message').value.trim()) return;
   closePluginPicker();
-  const message = $('message').value.trim(); $('message').value = ''; running = true; updateComposer(); $('new-chat').disabled = true; $('plugins-button').disabled = true; $('error').textContent = '';
+  const sendingChat = chatId;
+  const message = $('message').value.trim(); $('message').value = ''; running = true; updateComposer(); $('plugins-button').disabled = true; $('error').textContent = '';
   $('messages').querySelector('.welcome')?.remove(); bubble('user', message); const answer = bubble('assistant', '');
   let tokens = {}, stage = $('connection').value === 'simulated' ? 'Preparing simulated reply' : 'Requesting AI', started = performance.now(), done = false;
   $('query').hidden = false;
-  const tick = () => { $('query').textContent = `${stage} · ${((performance.now() - started) / 1000).toFixed(1)}s${tokens.estimatedInputTokens ? ` · Estimated input ${tokens.estimatedInputTokens.toLocaleString()} / output ${tokens.estimatedOutputTokens.toLocaleString()} tokens` : ''}`; };
+  const tick = () => { $('query').textContent = sendingChat !== chatId ? 'Finishing a reply in another chat…' : `${stage} · ${((performance.now() - started) / 1000).toFixed(1)}s${tokens.estimatedInputTokens ? ` · Estimated input ${tokens.estimatedInputTokens.toLocaleString()} / output ${tokens.estimatedOutputTokens.toLocaleString()} tokens` : ''}`; };
   tick(); const timer = setInterval(tick, 250);
   try {
     const enabled = [...chosenPlugins].filter(id => state.plugins.some(p => p.id === id && p.enabled));
-    const response = await fetch('/api/host/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId, message, pluginIds: enabled, skillIds: [...chosenSkills].filter(id => enabled.includes(id.split('/')[0])), profileId: $('connection').value || undefined, mode: $('mode').value }) });
+    const response = await fetch('/api/host/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId: sendingChat, message, pluginIds: enabled, skillIds: [...chosenSkills].filter(id => enabled.includes(id.split('/')[0])), profileId: $('connection').value || undefined, mode: $('mode').value }) });
     if (!response.ok) { const failure = await response.json(); throw Error(failure.message); }
     const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = '';
     const event = async value => {
       if (value.type === 'estimate') tokens = value;
       if (value.type === 'delta') answer.content.textContent += value.text;
-      if (value.type === 'tool') { stage = `Using ${value.pluginId}: ${value.name}`; const line = document.createElement('div'); line.className = 'tool-event'; line.textContent = stage; $('messages').insertBefore(line, answer.item); }
+      if (value.type === 'tool') { stage = `Using ${value.pluginId}: ${value.name}`; const line = document.createElement('div'); line.className = 'tool-event'; line.textContent = stage; answer.item.before(line); }
       if (value.type === 'app-tool') await callAppTool(value);
       if (value.type === 'tool-result' && !value.app) {
         if (value.resourceUri) await openPlugin(value.pluginId, value);
         else if (activePlugin === value.pluginId) await bridge?.sendToolResult(value.result);
       }
-      if (value.type === 'tool-error') $('error').textContent = value.message;
+      if (value.type === 'tool-error' && sendingChat === chatId) $('error').textContent = value.message;
       if (value.type === 'error') throw Error(value.message);
       if (value.type === 'done') { done = true; answer.content.textContent = value.reply; answer.item.append(querySummary(value.query)); }
     };
     while (true) { const chunk = await reader.read(); if (chunk.done) break; buffer += decoder.decode(chunk.value, { stream: true }); let at; while ((at = buffer.indexOf('\n')) >= 0) { const line = buffer.slice(0, at); buffer = buffer.slice(at + 1); if (line) await event(JSON.parse(line)); } }
     if (!done) throw Error('The chat response ended early. Review any completed plugin actions before retrying.');
-  } catch (error) { $('error').textContent = error.message; answer.item.classList.add('message-error'); if (!answer.content.textContent) answer.content.textContent = 'The request did not complete.'; }
-  finally { clearInterval(timer); $('query').textContent = ''; $('query').hidden = true; running = false; updateComposer(); $('new-chat').disabled = false; $('plugins-button').disabled = false; await refresh(); }
+  } catch (error) { if (sendingChat === chatId) $('error').textContent = error.message; answer.item.classList.add('message-error'); if (!answer.content.textContent) answer.content.textContent = 'The request did not complete.'; }
+  finally { clearInterval(timer); $('query').textContent = ''; $('query').hidden = true; running = false; updateComposer(); $('plugins-button').disabled = false; await refresh(); }
 }
 $('composer').onsubmit = event => { event.preventDefault(); void send(); };
 messageInput.oninput = event => {
@@ -328,7 +342,7 @@ messageInput.onkeydown = event => {
 messageInput.onkeyup = event => {
   if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) updatePluginPicker();
 };
-$('new-chat').onclick = () => { if (!running) { newChat(); messageInput.focus(); } };
+$('new-chat').onclick = guarded(createChat);
 $('display-mode').onclick = () => display(document.body.classList.contains('fullscreen') ? 'inline' : 'fullscreen');
 $('close-app').onclick = guarded(() => { if (!running) return closeApp(); });
 $('mode').onchange = guarded(() => api('/api/host/mode', { mode: $('mode').value }));
@@ -475,3 +489,4 @@ $('close-plugins').onclick = () => $('plugins').close();
 $('plugin-file').onchange = guarded(async () => { const file = $('plugin-file').files[0]; if (!file) return; if (file.size > 24000000) throw Error('Plugin bundles must be below 24 MB.'); const bytes = new Uint8Array(await file.arrayBuffer()); let binary = ''; for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192)); await api('/api/host/plugins/install', { bytes: btoa(binary) }); $('plugin-file').value = ''; await refresh(); pluginSettings(); });
 newChat();
 await refresh();
+$('new-chat').disabled = false;
