@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
 import { App as McpApp } from '@modelcontextprotocol/ext-apps';
 import { Inspector, Property, submitOnEnter } from './inspector.jsx';
 import { blank, clamp, inversePoint, Kind, kindNames, makeLayer, maxLayers, maxPixels, maxPoints, maxSide, normalizePoint,
@@ -15,8 +16,9 @@ import { CommandButton, Ribbon, RibbonIcon, ToolbarButton } from './ribbon.jsx';
 import { applyPreset, applyScheme, presets } from './presets.mjs';
 import { ExampleCatalog, OpenPictures, PresetCatalog, StockCatalog, VisualBrowser } from './catalog.jsx';
 import { followEdges } from './pixels.mjs';
+import { applyPictureEdits, describePicture, pictureTools, runPictureTool } from './prompt-tools.mjs';
 
-const app = new McpApp({ name: 'Canvas Workshop', version: '0.1.0' }, { availableDisplayModes: ['inline', 'fullscreen'] },
+const app = new McpApp({ name: 'Canvas Workshop', version: '0.1.0' }, { availableDisplayModes: ['inline', 'fullscreen'], tools: {} },
   { autoResize: false });
 const cardRevision = document.documentElement.dataset.cardRevision;
 const kinds = [Kind.Rectangle, Kind.Ellipse, Kind.Triangle, Kind.Star, Kind.Arrow, Kind.Diamond, Kind.Callout, Kind.Banner,
@@ -254,9 +256,11 @@ function Workshop() {
     setCloneSource(null);
     setInspectorRevision(value => value + 1);
   }
-  function replace(next, name) {
+  function replace(next, name, unsaved = false) {
     const id = nextId.current++;
-    setDocuments(items => [...items, makeDocument(id, next, name)]);
+    const document = makeDocument(id, next, name);
+    if (unsaved) document.saved = null;
+    setDocuments(items => [...items, document]);
     activate(id);
   }
   function activate(id) {
@@ -862,8 +866,45 @@ function Workshop() {
       add(paintedStroke(gesture.points, gesture.tool));
   }
 
+  const pictureRevision = useRef();
+  useLayoutEffect(() => {
+    pictureRevision.current = crypto.randomUUID();
+  }, [active.id, history.current]);
+  useLayoutEffect(() => {
+    app.oncalltool = ({ name, arguments: args = {} }) => {
+      try {
+        const text = runPictureTool(name, args, {
+          get picture() { return describePicture(project, pictureRevision.current, selection); },
+          unavailable: busy || !!dialog || !!drag.current,
+          create: (next, title) => flushSync(() => {
+            replace(next, title, true);
+            setStatus('Created ' + title + ' from chat.');
+          }),
+          edit: operations => {
+            const next = applyPictureEdits(project, operations);
+            let selectedLayers = selection, primary = selected;
+            for (const operation of operations) {
+              if (operation.op !== 'remove') continue;
+              const removed = operation.index;
+              const remap = index => index === removed ? -1 : index > removed ? index - 1 : index;
+              selectedLayers = selectedLayers.map(remap).filter(index => index >= 0);
+              primary = remap(primary);
+            }
+            flushSync(() => {
+              commit(next, primary < 0 ? selectedLayers.at(-1) ?? -1 : primary, selectedLayers);
+              setStatus('Applied chat edits.');
+            });
+          }
+        });
+        return { content: [{ type: 'text', text }] };
+      } catch (error) {
+        return { isError: true, content: [{ type: 'text', text: error.message }] };
+      }
+    };
+  });
   useEffect(() => {
     if (window.parent === window) return;
+    app.onlisttools = () => ({ tools: pictureTools });
     const onHost = context => {
       setMode(context?.displayMode === 'fullscreen' ? 'fullscreen' : 'inline');
       setCanFullscreen(context?.availableDisplayModes?.includes('fullscreen') ?? false);

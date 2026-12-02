@@ -24,7 +24,30 @@
 .message-error .message-content{color:#bd5a5a}
 .tool-event{font-size:10px;color:#939bbe;padding:5px 0 16px;overflow-wrap:anywhere}
 .chat-composer{padding:0 18px 17px;flex-shrink:0}
-#composer{display:block;border:1px solid #e0e4ee;border-radius:10px;background:white;box-shadow:0 3px 12px #43507804}
+#composer{position:relative;display:block;border:1px solid #e0e4ee;border-radius:10px;background:white;box-shadow:0 3px 12px #43507804}
+#plugin-picker {
+  position:absolute; z-index:3; inset:auto 0 calc(100% + 6px); max-height:220px; overflow:auto;
+  margin:0; padding:4px; list-style:none; border:1px solid #d9daed; border-radius:9px;
+  background:white; box-shadow:0 8px 24px #17243b22;
+}
+#plugin-picker [role=option] {
+  padding:8px 10px; border-radius:5px; cursor:pointer; overflow-wrap:anywhere;
+}
+#plugin-picker [aria-selected=true], #plugin-picker [role=option]:hover {background:#ededfc;color:#292a75}
+#foundry-picker { min-width:0; margin:12px 0; border:1px solid #d5dce8; border-radius:8px; }
+#foundry-picker legend { padding:0 5px; }
+#foundry-status:empty, #profile-error:empty, #credential-field[hidden] { display:none; }
+#profile-error { color:#a3293b; }
+.chat-history-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px; }
+.chat-history-row > button:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.chat-history-row > button[aria-current=true] { background:#ededfc; }
+.chat-history-row > .delete-chat { width:auto; padding-inline:8px; color:#8a2c43; font-size:11px; }
+#chat-trash { margin:8px 0 16px; padding-block:8px; border-block:1px solid #dce2ec; }
+#chat-trash summary { cursor:pointer; font-weight:600; }
+#trash-count { color:#65748b; font-weight:400; }
+#trash-chats .chat-history-row { align-items:center; }
+#trash-chats .chat-history-row > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#trash-chats button { width:auto; padding-inline:8px; font-size:11px; }
 #composer:focus-within{border-color:#babaf0;box-shadow:0 0 0 3px #f4f3fe}
 #composer textarea{display:block;border:0;border-radius:10px;background:none;font:inherit;font-size:12px;line-height:1.75;padding:14px 13px 6px;min-height:82px;max-height:180px;color:#17243b;outline:none}
 #composer textarea::placeholder{color:#a1a8b8}

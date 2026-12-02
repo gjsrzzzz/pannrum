@@ -1,0 +1,37 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { MemoryKV } from '../../src/core/memory.ts';
+import { ChatTrash } from '../../scripts/host/chat-trash.mjs';
+
+test('the bin preserves chat and pending data until each chat’s one-hour deadline', async () => {
+  const store = new MemoryKV();
+  const chat = { id: 'first-chat', title: 'First', updatedAt: '2026-12-01T00:00:00Z' };
+  const second = { id: 'second-chat', title: 'Second', updatedAt: '2026-12-01T00:01:00Z' };
+  await store.put('host/chats', [second, chat]);
+  await store.put('host/chat/' + chat.id, { messages: ['Original'] });
+  await store.put('host/pending/' + chat.id, { warning: 'Pending action' });
+  await store.put('host/chat/' + second.id, { messages: ['Second'] });
+  let now = 1000;
+  const hour = 3600000, bin = new ChatTrash(store, () => now);
+  assert.equal((await bin.remove(chat.id)).expiresAt, now + hour);
+  now += 1000;
+  await bin.remove(second.id);
+  now = 1000 + hour - 1;
+  await bin.purge();
+  assert.equal((await bin.entries()).length, 2);
+  assert.deepEqual(await bin.restore(chat.id), chat);
+  assert.deepEqual(await store.get('host/chat/' + chat.id), { messages: ['Original'] });
+  assert.deepEqual(await store.get('host/pending/' + chat.id), { warning: 'Pending action' });
+  await bin.remove(chat.id);
+  now = 2000 + hour;
+  const reopened = new ChatTrash(store, () => now);
+  await assert.rejects(reopened.restore(second.id), /expired/i);
+  await reopened.purge();
+  assert.deepEqual((await reopened.entries()).map(item => item.id), [chat.id]);
+  assert.equal(await store.get('host/chat/' + second.id), undefined);
+  now += hour;
+  await reopened.purge();
+  assert.deepEqual(await reopened.entries(), []);
+  assert.equal(await store.get('host/chat/' + chat.id), undefined);
+  assert.equal(await store.get('host/pending/' + chat.id), undefined);
+});

@@ -84,6 +84,11 @@ export class PluginManager {
     return plugin.client.callTool({ name, arguments: args }, undefined, { timeout: 60000 });
   }
   async resource(id, uri) { if (!uri.startsWith('ui://')) throw Error('Only MCP App resources can be opened.'); return (await this.connect(id)).client.readResource({ uri }); }
+  async offlineTool(id) {
+    const plugin = await this.connect(id);
+    const tool = plugin.tools.find(item => item._meta?.['pannrum/offlinePrompt'] === true);
+    if (tool) return { id, name: tool.name, resourceUri: tool._meta.ui?.resourceUri };
+  }
   async skillReference(skill, name) {
     if (typeof name !== 'string' || !name || name.includes('\\') || name.split('/').some(p => p === '..' || p === '.') || !/\.(md|txt|json)$/.test(name)) throw Error('Skill references must be relative text files.');
     const file = path.resolve(skill.directory, name); if (!file.startsWith(skill.directory + path.sep)) throw Error('Skill reference escapes its folder.');
@@ -97,7 +102,7 @@ export class PluginManager {
         if (tool._meta?.ui?.visibility?.length && !tool._meta.ui.visibility.includes('model')) continue;
         const name = `${id.replaceAll('-', '_')}__${tool.name}`;
         if (name.length > 64 || !/^[\w-]+$/.test(name)) throw Error('Tool names must fit the model function-name limit.');
-        mapping[name] = { id, name: tool.name };
+        mapping[name] = { id, name: tool.name, resourceUri: tool._meta?.ui?.resourceUri };
         tools.push({ type: 'function', name, description: tool.description ?? tool.name, parameters: tool.inputSchema, strict: false });
       }
     }

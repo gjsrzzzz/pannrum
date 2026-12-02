@@ -5,6 +5,37 @@ import path from 'node:path';
 import { MemoryKV } from '../../src/core/memory.ts';
 import { HostChat } from '../../scripts/host/chat.mjs';
 
+test('Azure CLI authorization retries the alternate audience and leaves replay independent of sign-in', async t => {
+  const recordings = path.resolve('.tmp/azure-cache-' + crypto.randomUUID());
+  t.after(() => fs.rm(recordings, { recursive: true, force: true }));
+  const tokens = [], headers = [];
+  const chat = new HostChat({
+    store: new MemoryKV(), recordings, plugins: { tools: async () => ({ tools: [], mapping: {} }) },
+    profiles: async () => ({
+      id: 'azure-test', endpoint: 'https://sample.openai.azure.com/openai/v1/responses',
+      authHeader: 'azure-cli', effort: 'none', model: 'deployment-name',
+      getCredential: async alternate => { tokens.push(alternate); return alternate ? 'alternate-token' : 'primary-token'; }
+    }),
+    fetcher: async (_url, init) => {
+      headers.push(init.headers.Authorization);
+      assert.equal(init.redirect, 'error');
+      const request = JSON.parse(init.body);
+      assert.equal(request.model, 'deployment-name');
+      assert.equal(request.reasoning, undefined);
+      assert.equal(request.service_tier, undefined);
+      return headers.length === 1 ? new Response('', { status: 401 }) :
+        Response.json({ status: 'completed', output_text: 'Azure is ready.' });
+    }
+  });
+  const input = { message: 'Hello from Pannrum.', pluginIds: [] };
+  const live = await chat.send({ ...input, mode: 'auto' });
+  const replay = await chat.send({ ...input, mode: 'replay' });
+  assert.equal(live.messages.at(-1).text, 'Azure is ready.');
+  assert.equal(replay.messages.at(-1).query.source, 'replay');
+  assert.deepEqual(tokens, [false, true]);
+  assert.deepEqual(headers, ['Bearer primary-token', 'Bearer alternate-token']);
+});
+
 test('Responses tool loop preserves reasoning, activates skills, streams and replays exact SHA matches', async t => {
   const recordings = path.resolve('.tmp/host-cache-' + crypto.randomUUID());
   t.after(() => fs.rm(recordings, { recursive: true, force: true }));
@@ -48,4 +79,38 @@ test('completed tools survive a later API failure and are included when continui
   const input = { chatId: 'failure-chat', pluginIds: ['sample'], message: 'Make an edit', mode: 'live' };
   await assert.rejects(chat.send(input), /HTTP 503/); assert.equal(calls, 1); assert.ok(await store.get('host/pending/failure-chat'));
   await chat.send({ ...input, message: 'What happened?' }); assert.equal(calls, 1); assert.equal(await store.get('host/pending/failure-chat'), undefined);
+});
+
+test('a tagged Canvas Workshop turn routes the model tool to the active card and waits for its result', async () => {
+  const store = new MemoryKV();
+  const plugins = {
+    list: () => [{ id: 'canvas-workshop', name: 'Canvas Workshop', enabled: true }],
+    plugins: new Map([['canvas-workshop', { skills: [{ name: 'canvas-workshop', description: 'Create art', content: 'Compose in layers.' }] }]]),
+    tools: async ids => {
+      assert.deepEqual(ids, ['canvas-workshop']);
+      return { tools: [], mapping: {} };
+    }
+  };
+  const chat = new HostChat({ store, plugins, profiles: async () => ({ endpoint: 'https://example.invalid/responses', credential: 'test', model: 'test' }), fetcher: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    assert.ok(body.tools.some(tool => tool.name === 'canvas_workshop__create_picture'));
+    assert.ok(body.input[0].content.includes('Compose in layers.'));
+    const last = body.input.at(-1);
+    if (last.type === 'function_call_output') {
+      assert.match(last.output, /Picture created by card/);
+      return Response.json({ status: 'completed', output_text: 'The picture is ready.' });
+    }
+    assert.equal(last.content, 'Create a picture.');
+    return Response.json({ status: 'completed', output: [{ type: 'function_call', call_id: 'create', name: 'canvas_workshop__create_picture', arguments: '{"title":"Night"}' }] });
+  } });
+  const result = await chat.send({
+    message: '@pannrum canasworkshop Create a picture.', pluginIds: ['other-plugin'], mode: 'live',
+    callApp: async (id, name, args) => {
+      assert.equal(id, 'canvas-workshop');
+      assert.equal(name, 'create_picture');
+      assert.deepEqual(args, { title: 'Night' });
+      return { content: [{ type: 'text', text: 'Picture created by card' }] };
+    }
+  });
+  assert.equal(result.messages.at(-1).text, 'The picture is ready.');
 });

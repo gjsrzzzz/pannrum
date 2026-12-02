@@ -6,7 +6,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { DiskKV } from '../disk.mjs';
 import { PluginManager } from './plugins.mjs';
 import { HostChat } from './chat.mjs';
-import { protectCredential } from './credentials.mjs';
+import { ChatTrash } from './chat-trash.mjs';
+import { AzureFoundry, azureEndpoint, subscriptionId } from './azure.mjs';
+import { protectCredential, readOpenAIKey } from './credentials.mjs';
 import { json, readJson, checkOrigin, errorResponse } from '../../src/host/http.ts';
 import { DomainError } from '../../src/core/types.ts';
 
@@ -17,15 +19,44 @@ const runtime = path.dirname(path.resolve(process.argv[1]));
 const publicRoot = path.resolve(arg('--public') ?? path.join(runtime, 'host-public'));
 const bundled = path.resolve(arg('--plugins') ?? path.join(runtime, 'plugins'));
 const store = new DiskKV(path.join(data, 'host', 'application'));
+const trash = new ChatTrash(store);
+await trash.purge();
+let trashTimer, scheduleVersion = 0;
+async function scheduleTrash() {
+  const version = ++scheduleVersion;
+  const bin = await trash.entries();
+  if (version !== scheduleVersion) return;
+  clearTimeout(trashTimer);
+  if (bin.length) trashTimer = setTimeout(purgeTrash, Math.max(0, Math.min(...bin.map(entry => entry.expiresAt)) - Date.now())).unref();
+}
+async function purgeTrash() {
+  try { await trash.purge(); await scheduleTrash(); }
+  catch { trashTimer = setTimeout(purgeTrash, 60000).unref(); }
+}
+await scheduleTrash();
 const plugins = new PluginManager({ data, bundled, store }); await plugins.discover();
-const context = {}, busy = new Set();
+const context = Object.create(null), busy = new Set(), appCalls = new Map();
+const azure = new AzureFoundry();
+const configuredKey = await readOpenAIKey().catch(error => {
+  console.error(error.message);
+});
+const openaiKey = configuredKey || process.env.OPENAI_API_KEY?.trim();
+const openaiProfile = openaiKey && {
+  id: 'environment', endpoint: 'https://api.openai.com/v1/responses',
+  model: process.env.TEXT_MODEL || 'gpt-6-luna', authHeader: 'Authorization',
+  effort: process.env.HOST_REASONING_EFFORT || 'low', tier: 'default', credential: openaiKey
+};
 async function profiles() { return await store.get('host/profiles') ?? []; }
 const publicProfile = p => ({ ...p, secret: undefined, hasCredential: Boolean(p.secret) });
 async function selectedProfile(id) {
   const list = await profiles();
-  if (id === 'environment' || !id && !list.length) return process.env.OPENAI_API_KEY ? { id: 'environment', name: 'Environment OpenAI connection', endpoint: 'https://api.openai.com/v1/responses', model: process.env.TEXT_MODEL ?? 'gpt-6-luna', authHeader: 'Authorization', effort: process.env.HOST_REASONING_EFFORT ?? (process.env.TEXT_MODEL && !process.env.TEXT_MODEL.includes('luna') ? 'low' : 'none'), tier: 'default', credential: process.env.OPENAI_API_KEY } : undefined;
+  if (id === 'simulated') return;
+  if (id === 'environment' || !id && (openaiProfile || !list.length)) return openaiProfile;
   const selected = id ? list.find(p => p.id === id) : list[0];
   if (!selected) throw Error('This AI connection no longer exists. Choose a saved connection.');
+  if (selected.authHeader === 'azure-cli') return {
+    ...selected, getCredential: alternate => azure.token(selected.endpoint, selected.azureSubscription, alternate)
+  };
   return { ...selected, credential: selected.secret ? await protectCredential(selected.secret, true) : undefined };
 }
 const chat = new HostChat({ store, plugins, profiles: selectedProfile, recordings: path.join(data, 'host', 'ai-recordings') });
@@ -42,15 +73,22 @@ const server = http.createServer(async (req, res) => {
     if (!['GET', 'HEAD'].includes(req.method)) { init.body = Readable.toWeb(req); init.duplex = 'half'; }
     const request = new Request(url, init); checkOrigin(request);
     let response;
-    if (url.pathname === '/api/host/state') response = json({ plugins: plugins.list(), profiles: (await profiles()).map(publicProfile), environmentCredential: Boolean(process.env.OPENAI_API_KEY), chats: await store.get('host/chats') ?? [], mode: await store.get('host/mode') ?? 'auto' });
+    if (url.pathname === '/api/host/state') response = json({ plugins: plugins.list(), profiles: (await profiles()).map(publicProfile), environmentCredential: Boolean(openaiProfile), configCredential: Boolean(configuredKey), chats: await store.get('host/chats') ?? [], trash: (await trash.entries()).filter(chat => chat.expiresAt > Date.now()), mode: await store.get('host/mode') ?? 'auto' });
+    else if (url.pathname === '/api/host/azure/subscriptions' && req.method === 'GET') response = json(await azure.subscriptions());
+    else if (url.pathname === '/api/host/azure/resources' && req.method === 'GET')
+      response = json(await azure.resources(url.searchParams.get('subscription')));
+    else if (url.pathname === '/api/host/azure/deployments' && req.method === 'GET')
+      response = json(await azure.deployments(url.searchParams.get('subscription'), url.searchParams.get('group'), url.searchParams.get('name')));
     else if (url.pathname === '/api/host/profile' && req.method === 'POST') {
-      const body = await readJson(request); const endpoint = new URL(body.endpoint);
+      const body = await readJson(request), cli = body.authHeader === 'azure-cli';
+      const endpoint = cli ? azureEndpoint(body.endpoint) : new URL(body.endpoint);
       if (endpoint.username || endpoint.password || endpoint.hash || (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && endpoint.hostname === '127.0.0.1'))) throw Error('Use HTTPS, or a loopback HTTP endpoint, without credentials in its URL.');
-      if (!body.model?.trim() || !['Authorization', 'api-key'].includes(body.authHeader) || !['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(body.effort) || !['default', 'fast'].includes(body.tier)) throw Error('Provide a model/deployment, authentication type, reasoning effort and processing tier.');
+      if (!body.model?.trim() || !['Authorization', 'api-key', 'azure-cli'].includes(body.authHeader) || !['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(body.effort) || !['default', 'fast'].includes(body.tier)) throw Error('Provide a model/deployment, authentication type, reasoning effort and processing tier.');
       const list = await profiles(), id = body.id ?? randomUUID(); if (!/^[\w-]{8,80}$/.test(id)) throw Error('Invalid connection ID.');
       const old = list.find(p => p.id === id);
       const p = { id, name: String(body.name ?? body.model).slice(0, 100), endpoint: endpoint.href, model: body.model.trim(), authHeader: body.authHeader, effort: body.effort, tier: body.tier,
-        secret: body.credential ? await protectCredential(body.credential) : old?.endpoint === endpoint.href ? old.secret : undefined };
+        azureSubscription: cli && body.azureSubscription ? subscriptionId(body.azureSubscription) : undefined,
+        secret: cli ? undefined : body.credential ? await protectCredential(body.credential) : old?.endpoint === endpoint.href ? old.secret : undefined };
       await store.put('host/profiles', [...list.filter(p => p.id !== id), p]); response = json(publicProfile(p));
     } else if (url.pathname === '/api/host/profile/remove' && req.method === 'POST') {
       const body = await readJson(request); await store.put('host/profiles', (await profiles()).filter(p => p.id !== body.id)); response = json({ removed: true });
@@ -61,25 +99,59 @@ const server = http.createServer(async (req, res) => {
     } else if (url.pathname === '/api/host/plugins/change' && req.method === 'POST') {
       const { id, enabled, remove } = await readJson(request); if (remove) await plugins.remove(id); else await plugins.setEnabled(id, Boolean(enabled)); delete context[id]; response = json({ plugins: plugins.list() });
     } else if (url.pathname === '/api/host/plugin/open' && req.method === 'POST') {
-      const { id } = await readJson(request), plugin = await plugins.connect(id);
-      const tool = plugin.tools.find(t => t._meta?.ui?.resourceUri && (!t.inputSchema.required || t.inputSchema.required.length === 0));
+      const { id, toolName } = await readJson(request), plugin = await plugins.connect(id);
+      const tool = plugin.tools.find(t => t._meta?.ui?.resourceUri &&
+        (toolName === undefined ? !t.inputSchema.required?.length : t.name === toolName));
       if (!tool) throw Error('This plugin provides tools and skills but no launchable MCP App.');
-      const result = await plugins.call(id, tool.name, {}), uri = tool._meta.ui.resourceUri, resource = await plugins.resource(id, uri);
-      response = json({ id, tool: tool.name, arguments: {}, result, resource });
+      const resource = await plugins.resource(id, tool._meta.ui.resourceUri);
+      response = toolName === undefined ?
+        json({ id, tool: tool.name, arguments: {}, result: await plugins.call(id, tool.name, {}), resource }) :
+        json({ id, tool: tool.name, resource });
     } else if (url.pathname === '/api/host/tool' && req.method === 'POST') {
       const body = await readJson(request); response = json(await plugins.call(body.id, body.name, body.arguments));
     } else if (url.pathname === '/api/host/context' && req.method === 'POST') {
       const { id, value } = await readJson(request, 24000); if (!plugins.plugins.get(id)?.enabled) throw Error('Unknown active plugin.'); context[id] = value; response = json({});
     } else if (url.pathname === '/api/host/history') {
       const id = url.searchParams.get('id'); if (!/^[\w-]{8,80}$/.test(id ?? '')) throw Error('Invalid chat ID.');
+      if ((await trash.entries()).some(chat => chat.id === id)) throw Error('Restore this chat from the Recycle Bin first.');
       const saved = await store.get('host/chat/' + id), pending = await store.get('host/pending/' + id);
       response = json({ ...(saved ? { id, messages: saved.messages, title: saved.title, pluginIds: saved.pluginIds, skillIds: saved.skillIds, profileId: saved.profileId } : { id, messages: [] }), pendingWarning: pending?.warning });
+    } else if (['/api/host/history/delete', '/api/host/history/restore'].includes(url.pathname) && req.method === 'POST') {
+      const { id } = await readJson(request);
+      if (typeof id !== 'string' || !/^[\w-]{8,80}$/.test(id)) throw Error('Invalid chat ID.');
+      if (busy.has(id)) throw Error('Wait for this chat’s current operation to finish.');
+      busy.add(id);
+      try {
+        const chat = url.pathname.endsWith('/delete') ? await trash.remove(id) : await trash.restore(id);
+        await scheduleTrash();
+        response = json({ chat });
+      } finally { busy.delete(id); }
+    } else if (url.pathname === '/api/host/chat/app-result' && req.method === 'POST') {
+      const { requestId, result } = await readJson(request, 750000);
+      const finish = appCalls.get(requestId);
+      if (!finish) throw Error('That app tool request has expired.');
+      if (!Array.isArray(result?.content) || result.content.some(item => item?.type !== 'text' || typeof item.text !== 'string'))
+        throw Error('Invalid app tool result.');
+      finish({ isError: result.isError === true, content: result.content.map(({ type, text }) => ({ type, text })) });
+      response = json({});
     } else if (url.pathname === '/api/host/chat' && req.method === 'POST') {
       const body = await readJson(request), id = body.chatId ?? randomUUID();
       if (busy.has(id)) throw Error('A response is already running in this chat.'); busy.add(id);
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
       const emit = event => { if (!res.destroyed) res.write(JSON.stringify(event) + '\n'); };
-      try { await chat.send({ ...body, chatId: id, uiContext: Object.fromEntries((body.pluginIds ?? []).map(id => [id, context[id] ?? null])) }, emit); }
+      const callApp = (pluginId, name, args) => new Promise((resolve, reject) => {
+        const requestId = randomUUID(), signal = AbortSignal.any([aborted.signal, AbortSignal.timeout(20000)]);
+        const cleanup = () => { appCalls.delete(requestId); signal.removeEventListener('abort', cancel); };
+        const cancel = () => { cleanup(); reject(Error('Canvas Workshop did not acknowledge the tool request. Check the picture before retrying.')); };
+        if (signal.aborted) { cancel(); return; }
+        signal.addEventListener('abort', cancel, { once: true });
+        appCalls.set(requestId, result => { cleanup(); resolve(result); });
+        emit({ type: 'app-tool', requestId, pluginId, name, arguments: args });
+      });
+      try {
+        if ((await trash.entries()).some(chat => chat.id === id)) throw Error('Restore this chat from the Recycle Bin first.');
+        await chat.send({ ...body, chatId: id, uiContext: context, callApp }, emit);
+      }
       catch (error) { emit({ type: 'error', message: error.message }); }
       finally { busy.delete(id); res.end(); }
       return;
@@ -94,7 +166,7 @@ const server = http.createServer(async (req, res) => {
 });
 server.listen(0, '127.0.0.1', () => process.stdout.write(JSON.stringify({ url: `http://127.0.0.1:${server.address().port}/launch/${token}`, pid: process.pid }) + '\n'));
 let stopping = false;
-async function stop() { if (stopping) return; stopping = true; await plugins.close(); server.closeAllConnections(); server.close(); process.exit(0); }
+async function stop() { if (stopping) return; stopping = true; clearTimeout(trashTimer); await plugins.close(); server.closeAllConnections(); server.close(); process.exit(0); }
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, stop);
 if (process.argv.includes('--parent')) { process.stdin.resume(); process.stdin.on('end', stop); }
 }
