@@ -2,15 +2,18 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
 import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DiskKV } from '../disk.mjs';
 import { PluginManager } from './plugins.mjs';
 import { HostChat } from './chat.mjs';
 import { ChatTrash } from './chat-trash.mjs';
+import { ChatWorkspaces } from './workspaces.mjs';
 import { AzureFoundry, azureEndpoint, subscriptionId } from './azure.mjs';
 import { protectCredential, readOpenAIKey } from './credentials.mjs';
 import { json, readJson, checkOrigin, errorResponse } from '../../src/host/http.ts';
 import { DomainError } from '../../src/core/types.ts';
+import { isRecord } from '../../src/core/util.ts';
 
 async function main() {
 const arg = name => { const at = process.argv.indexOf(name); return at < 0 ? undefined : process.argv[at + 1]; };
@@ -20,7 +23,13 @@ const publicRoot = path.resolve(arg('--public') ?? path.join(runtime, 'host-publ
 const bundled = path.resolve(arg('--plugins') ?? path.join(runtime, 'plugins'));
 const store = new DiskKV(path.join(data, 'host', 'application'));
 const trash = new ChatTrash(store);
-await trash.purge();
+const workspaces = new ChatWorkspaces(path.join(data, 'host', 'workspaces'));
+const savedChat = id => store.get('host/chat/' + id);
+async function purgeExpiredChats() {
+  await trash.purge();
+  await workspaces.prune(savedChat);
+}
+await purgeExpiredChats();
 let trashTimer, scheduleVersion = 0;
 async function scheduleTrash() {
   const version = ++scheduleVersion;
@@ -30,7 +39,7 @@ async function scheduleTrash() {
   if (bin.length) trashTimer = setTimeout(purgeTrash, Math.max(0, Math.min(...bin.map(entry => entry.expiresAt)) - Date.now())).unref();
 }
 async function purgeTrash() {
-  try { await trash.purge(); await scheduleTrash(); }
+  try { await purgeExpiredChats(); await scheduleTrash(); }
   catch { trashTimer = setTimeout(purgeTrash, 60000).unref(); }
 }
 await scheduleTrash();
@@ -122,8 +131,28 @@ const server = http.createServer(async (req, res) => {
     } else if (url.pathname === '/api/host/history') {
       const id = url.searchParams.get('id'); if (!/^[\w-]{8,80}$/.test(id ?? '')) throw Error('Invalid chat ID.');
       if ((await trash.entries()).some(chat => chat.id === id)) throw Error('Restore this chat from the Recycle Bin first.');
-      const saved = await store.get('host/chat/' + id), pending = await store.get('host/pending/' + id);
-      response = json({ ...(saved ? { id, messages: saved.messages, title: saved.title, pluginIds: saved.pluginIds, skillIds: saved.skillIds, profileId: saved.profileId } : { id, messages: [] }), pendingWarning: pending?.warning });
+      const saved = await savedChat(id), pending = await store.get('host/pending/' + id);
+      response = json({ ...(saved ? { id, messages: saved.messages, title: saved.title, pluginIds: saved.pluginIds, skillIds: saved.skillIds,
+        profileId: saved.profileId, uiContext: saved.uiContext } : { id, messages: [] }), pendingWarning: pending?.warning });
+    } else if (url.pathname === '/api/host/history/workspace') {
+      const id = url.searchParams.get('id');
+      if (!/^[\w-]{8,80}$/.test(id ?? '')) throw Error('Invalid chat ID.');
+      if (req.method === 'GET') {
+        if ((await trash.entries()).some(chat => chat.id === id)) throw Error('Restore this chat from the Recycle Bin first.');
+        const file = await savedChat(id) && await workspaces.open(id);
+        if (file) {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+          await pipeline(file, res);
+          return;
+        }
+        response = json(null);
+      } else if (req.method === 'POST') {
+        if (!request.body || request.headers.get('content-type')?.split(';')[0] !== 'application/json')
+          throw new DomainError('content_type', 'Expected application/json.', 415);
+        if (await savedChat(id)) await workspaces.save(id, request, savedChat);
+        else await request.body.cancel();
+        response = json({});
+      } else response = json({ message: 'Method not allowed.' }, 405);
     } else if (['/api/host/history/delete', '/api/host/history/restore'].includes(url.pathname) && req.method === 'POST') {
       const { id } = await readJson(request);
       if (typeof id !== 'string' || !/^[\w-]{8,80}$/.test(id)) throw Error('Invalid chat ID.');
@@ -144,6 +173,9 @@ const server = http.createServer(async (req, res) => {
       response = json({});
     } else if (url.pathname === '/api/host/chat' && req.method === 'POST') {
       const body = await readJson(request), id = body.chatId ?? randomUUID();
+      const uiContext = body.uiContext ?? context;
+      if (!isRecord(uiContext) || Object.values(uiContext).some(value => JSON.stringify(value ?? null).length > 24000))
+        throw new DomainError('context', 'The plugin context is invalid or too large.', 400);
       if (busy.has(id)) throw Error('A response is already running in this chat.'); busy.add(id);
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
       const emit = event => { if (!res.destroyed) res.write(JSON.stringify(event) + '\n'); };
@@ -158,7 +190,7 @@ const server = http.createServer(async (req, res) => {
       });
       try {
         if ((await trash.entries()).some(chat => chat.id === id)) throw Error('Restore this chat from the Recycle Bin first.');
-        await chat.send({ ...body, chatId: id, uiContext: context, callApp }, emit);
+        await chat.send({ ...body, chatId: id, uiContext, callApp }, emit);
       }
       catch (error) { emit({ type: 'error', message: error.message }); }
       finally { busy.delete(id); res.end(); }

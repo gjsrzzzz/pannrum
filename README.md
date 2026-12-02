@@ -38,6 +38,7 @@ Both configurations use the same launcher as `npm run desktop:launch`. It builds
 
 ## Canvas Workshop
 
+- **New chat** opens an empty plugin pane. Reopen a chat from the sidebar to restore its last open plugin and the editable Canvas Workshop pictures saved after a reply or when leaving the workspace.
 - Start with an editable example, create a blank canvas, open an existing `.canvaswork` project, or drop a photo onto the canvas.
 - Add text, photos, shapes, brush strokes and lines. Move, resize, rotate and reorder layers, or adjust typography, gradients, outlines and shadows. Photos support colour adjustments, flips and oval or freehand masks.
 - **Canvas size and crop** changes the output bounds and retains layer content outside them. **Save** downloads an editable project using the original PascalCase JSON format with embedded PNGs. **Export** renders PNG, JPEG, TIFF or BMP at full canvas dimensions.

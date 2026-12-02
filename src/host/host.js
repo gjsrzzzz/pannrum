@@ -2,9 +2,11 @@ import { AppBridge, PostMessageTransport } from '@modelcontextprotocol/ext-apps/
 const $ = id => document.getElementById(id);
 const api = async (url, body) => { const response = await fetch(url, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const value = await response.json(); if (!response.ok) throw Error(value.message ?? 'The local operation failed.'); return value; };
 const guarded = (fn, errorId = 'error') => async (...args) => { try { $(errorId).textContent = ''; return await fn(...args); } catch (error) { $(errorId).textContent = error.message; } };
-let state, chatId, bridge, activePlugin, activeResource, running = false, deleting = false, historyRequest = 0;
-let appResize, bridgeReady, trashRenderTimer;
-let chosenPlugins = new Set(['canvas-workshop']), chosenSkills = new Set(['canvas-workshop/canvas-workshop']);
+let state, chatId, currentWorkspace, sendingWorkspace, running = false, deleting = false, historyRequest = 0;
+let trashRenderTimer;
+let chosenPlugins, chosenSkills;
+const workshopId = 'canvas-workshop';
+const workspaces = new Map();
 const messageInput = $('message'), pluginPicker = $('plugin-picker');
 let mention, activeOption;
 
@@ -31,7 +33,7 @@ function choosePlugin(id) {
 }
 function updatePluginPicker() {
   const { value, selectionStart: cursor, selectionEnd } = messageInput;
-  const match = /(^|\s)@(?:pannrum[ \t]+)?([\w-]*)$/i.exec(value.slice(0, cursor));
+  const match = /(^|\s)@[ \t]*(?:pannrum[ \t]+)?([\w-]*)$/i.exec(value.slice(0, cursor));
   if (running || cursor !== selectionEnd || !match) { closePluginPicker(); return; }
   const compact = text => text.toLowerCase().replace(/[^a-z0-9]/g, '');
   const search = compact(match[2]);
@@ -58,7 +60,9 @@ function querySummary(query) {
   for (const text of [`${source} · ${(query.durationMs / 1000).toFixed(1)}s · ${query.model}`, `Input ${query.inputTokens.toLocaleString()} · Output ${query.outputTokens.toLocaleString()} tokens`, `Reasoning ${query.reasoningTokens.toLocaleString()} tokens (included in output) · ${query.calls} requests`]) { const line = document.createElement('span'); line.textContent = text; summary.append(line); }
   return summary;
 }
-function updateComposer() { $('send').disabled = running || deleting || !$('message').value.trim(); }
+function updateComposer() {
+  $('send').disabled = running || deleting || currentWorkspace?.view?.restorePending || !messageInput.value.trim();
+}
 function bubble(role, text, query) {
   const item = document.createElement('div'); item.className = 'message ' + role;
   const author = document.createElement('div'); author.className = 'message-author';
@@ -79,12 +83,74 @@ function clearComposer() {
   closePluginPicker();
   updateComposer();
 }
-function newChat(id = crypto.randomUUID()) {
-  historyRequest++;
+function workspaceFor(id, saved, storage) {
+  if (workspaces.has(id)) return workspaces.get(id);
+  const apps = new Map(storage?.apps);
+  let active = storage?.active ?? null;
+  if (!storage) {
+    for (const message of saved?.messages ?? []) {
+      for (const event of message.events ?? []) {
+        if (event.resourceUri && !event.app) {
+          const { name: tool, resourceUri, arguments: args, result } = event;
+          apps.set(event.pluginId, { tool, resourceUri, args, result });
+          active = event.pluginId;
+        } else if (event.app && event.pluginId === workshopId && !event.result?.isError) {
+          if (!apps.has(workshopId)) apps.set(workshopId, { tool: 'open_canvas_workshop' });
+          active = workshopId;
+        }
+      }
+    }
+    for (const [plugin, context] of Object.entries(saved?.uiContext ?? {})) {
+      if (context) apps.set(plugin, { ...apps.get(plugin), context });
+    }
+  }
+  const workspace = {
+    id, active, apps, request: 0, persisted: Boolean(saved),
+    plugins: new Set(storage?.plugins ?? saved?.pluginIds ?? [workshopId]),
+    skills: new Set(storage?.skills ?? saved?.skillIds ?? [workshopId + '/' + workshopId])
+  };
+  workspaces.set(id, workspace);
+  return workspace;
+}
+
+function workspaceUrl(id) { return '/api/host/history/workspace?' + new URLSearchParams({ id }); }
+
+async function rememberWorkspace(workspace) {
+  if (!workspace.persisted) return;
+  const save = async () => {
+    const { id, active, apps, plugins, skills } = workspace;
+    try { await api(workspaceUrl(id), { active, apps: [...apps], plugins: [...plugins], skills: [...skills] }); }
+    catch {
+      if (workspace === currentWorkspace && apps.get(workshopId)?.snapshot)
+        $('error').textContent = 'Pannrum could not save the canvas for this chat. Export the project to keep a copy.';
+    }
+  };
+  const saving = (workspace.saving ?? Promise.resolve()).then(save);
+  workspace.saving = saving;
+  try { await saving; }
+  finally { if (workspace.saving === saving) workspace.saving = undefined; }
+}
+
+function switchWorkspace(id, saved, storage) {
+  const previous = currentWorkspace;
   chatId = id;
+  currentWorkspace = workspaceFor(id, saved, storage);
+  chosenPlugins = currentWorkspace.plugins;
+  chosenSkills = currentWorkspace.skills;
+  syncWorkspace();
+  if (previous && previous !== currentWorkspace && previous !== sendingWorkspace) {
+    previous.request++;
+    return retireView(previous);
+  }
+}
+
+async function newChat(id = crypto.randomUUID(), saved) {
+  historyRequest++;
+  const retiring = switchWorkspace(id, saved);
   $('messages').replaceChildren($('chat-welcome').content.cloneNode(true));
   clearComposer();
   markActiveChat();
+  await retiring;
 }
 async function createChat() {
   const button = $('new-chat');
@@ -92,27 +158,48 @@ async function createChat() {
   try {
     const { chat } = await api('/api/host/history/create', {});
     state.chats = [chat, ...state.chats.filter(item => item.id !== chat.id)];
-    newChat(chat.id);
+    const retiring = newChat(chat.id, chat);
     renderHistory();
     if (document.body.classList.contains('fullscreen')) display('inline');
     messageInput.focus();
+    await retiring;
   } finally { button.disabled = false; }
 }
 async function loadChat(id) {
-  if (running) return;
+  if (running || deleting || id === chatId) return;
   const request = ++historyRequest;
-  const saved = await api('/api/host/history?id=' + id);
-  if (request !== historyRequest || running) return;
-  chatId = id;
+  const [saved, storage] = await Promise.all([
+    api('/api/host/history?id=' + id),
+    api(workspaceUrl(id)).catch(() => undefined)
+  ]);
+  if (request !== historyRequest || running || deleting) return;
+  const retiring = switchWorkspace(id, saved, storage);
+  const selected = currentWorkspace;
   clearComposer();
   if (saved.messages.length) $('messages').replaceChildren();
   else $('messages').replaceChildren($('chat-welcome').content.cloneNode(true));
   for (const message of saved.messages) bubble(message.role, message.text, message.query);
-  if (saved.pluginIds) chosenPlugins = new Set(saved.pluginIds);
-  if (saved.skillIds) chosenSkills = new Set(saved.skillIds);
   if (saved.profileId && [...$('connection').options].some(option => option.value === saved.profileId))
     $('connection').value = saved.profileId;
+  if (saved.pendingWarning) $('error').textContent = saved.pendingWarning;
   markActiveChat();
+  await retiring;
+  if (request !== historyRequest || selected !== currentWorkspace || !selected.active) return;
+  if (!state.plugins.some(plugin => plugin.id === selected.active && plugin.enabled)) {
+    $('error').textContent = 'This chat’s plugin is unavailable.';
+    return;
+  }
+  const view = await openPlugin(selected, selected.active, undefined, { restoring: true });
+  if (view?.restorePending) {
+    try { await readyBridge(selected, view); }
+    catch (error) {
+      view.restorePending = false;
+      if (selected === currentWorkspace && view === selected.view) {
+        $('error').textContent = error.message;
+        updateComposer();
+      }
+    }
+  }
 }
 async function deleteChat(chat) {
   if (running || deleting) return;
@@ -126,7 +213,7 @@ async function deleteChat(chat) {
     const { chat: recycled } = await api('/api/host/history/delete', { id: chat.id });
     state.chats = state.chats.filter(item => item.id !== chat.id);
     state.trash = [recycled, ...state.trash.filter(item => item.id !== chat.id)];
-    if (chat.id === chatId) newChat();
+    if (chat.id === chatId) await newChat();
   } catch (error) {
     state.chats = [...state.chats.filter(item => item.id !== chat.id), chat].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     state.trash = state.trash.filter(item => item.id !== chat.id);
@@ -148,6 +235,10 @@ async function restoreChat(id, undo) {
 }
 async function refresh() {
   const previous = $('connection').value; state = await api('/api/host/state');
+  const retained = new Set([...state.chats, ...state.trash].map(chat => chat.id));
+  if (currentWorkspace) retained.add(currentWorkspace.id);
+  if (sendingWorkspace) retained.add(sendingWorkspace.id);
+  for (const id of workspaces.keys()) if (!retained.has(id)) workspaces.delete(id);
   $('connection').replaceChildren();
   if (state.environmentCredential) $('connection').add(new Option(state.configCredential ? 'OpenAI · .pannrum' : 'OpenAI · environment', 'environment'));
   for (const p of state.profiles) $('connection').add(new Option(p.name, p.id));
@@ -155,7 +246,7 @@ async function refresh() {
   if ([...$('connection').options].some(option => option.value === previous)) $('connection').value = previous;
   $('mode').value = state.mode; $('plugin-list').replaceChildren();
   for (const plugin of state.plugins) {
-    const button = document.createElement('button'); button.textContent = plugin.name + (plugin.enabled ? '' : ' · disabled'); button.disabled = !plugin.enabled; button.onclick = guarded(() => { if (!running) return openPlugin(plugin.id); }); $('plugin-list').append(button);
+    const button = document.createElement('button'); button.textContent = plugin.name + (plugin.enabled ? '' : ' · disabled'); button.disabled = !plugin.enabled; button.onclick = guarded(() => { if (!running) return openPlugin(currentWorkspace, plugin.id); }); $('plugin-list').append(button);
   }
   renderHistory();
 }
@@ -205,21 +296,92 @@ function renderTrash() {
   }
   if (Number.isFinite(nextExpiry)) trashRenderTimer = setTimeout(renderTrash, nextExpiry - now);
 }
-function display(mode) { document.body.classList.toggle('fullscreen', mode === 'fullscreen'); $('display-mode').textContent = mode === 'fullscreen' ? 'Exit full screen' : 'Full screen'; bridge?.setHostContext({ displayMode: mode, availableDisplayModes: ['inline', 'fullscreen'] }); }
-async function closeApp() { if (activePlugin) await api('/api/host/context', { id: activePlugin, value: null }).catch(() => {}); appResize?.disconnect(); await bridge?.close(); bridge = undefined; activePlugin = activeResource = undefined; $('chat-context').textContent = 'Local workspace'; $('app-container').replaceChildren(); $('display-mode').disabled = true; $('close-app').disabled = true; display('inline'); }
-async function openPlugin(id, resultEvent) {
-  if (activePlugin === id && bridge && (!resultEvent || activeResource === resultEvent.resourceUri)) {
-    if (resultEvent) await (await readyBridge()).sendToolResult(resultEvent.result);
-    return;
+function display(mode) {
+  const fullscreen = mode === 'fullscreen';
+  document.body.classList.toggle('fullscreen', fullscreen);
+  $('display-mode').textContent = fullscreen ? 'Exit full screen' : 'Full screen';
+  currentWorkspace?.view?.bridge.setHostContext({ displayMode: mode, availableDisplayModes: ['inline', 'fullscreen'] });
+}
+function syncWorkspace() {
+  for (const iframe of $('app-container').querySelectorAll('iframe')) iframe.hidden = iframe !== currentWorkspace?.view?.iframe;
+  const view = currentWorkspace?.view;
+  const title = view?.iframe.title;
+  $('empty-workspace').hidden = Boolean(view);
+  $('app-title').textContent = title ?? 'Plugin workspace';
+  $('chat-context').textContent = title ?? 'Local workspace';
+  $('display-mode').disabled = $('close-app').disabled = !view;
+  if (!view) display('inline');
+  updateComposer();
+}
+async function captureCanvas(view) {
+  if (view?.id !== workshopId || !view.initialized || view.restorePending) return;
+  try {
+    const result = await view.bridge.callTool({ name: 'pannrum_save_workspace', arguments: {} }, { timeout: 8000 });
+    if (!result.isError && result.structuredContent) view.record.snapshot = result.structuredContent;
+  } catch { /* Keep the last saved picture if the frame was disconnected. */ }
+}
+async function retireView(workspace) {
+  const view = workspace.view;
+  if (!view) {
+    if (workspace.retiring) return workspace.retiring;
+    return rememberWorkspace(workspace);
   }
-  const opened = await api('/api/host/plugin/open', { id, toolName: resultEvent?.name });
-  const args = resultEvent?.arguments ?? opened.arguments;
-  const resource = opened.resource.contents.find(c => c.mimeType === 'text/html;profile=mcp-app' && typeof c.text === 'string'); if (!resource) throw Error('This plugin returned no MCP App HTML.');
-  await closeApp();
-  activePlugin = id; activeResource = resource.uri;
-  chosenPlugins.add(id);
-  state.plugins.find(p => p.id === id)?.skills.forEach(s => chosenSkills.add(`${id}/${s.name}`));
-  const iframe = document.createElement('iframe'); iframe.title = state.plugins.find(p => p.id === id)?.name ?? id; iframe.setAttribute('sandbox', id === 'canvas-workshop' ? 'allow-scripts allow-downloads' : 'allow-scripts');
+  workspace.view = undefined;
+  view.iframe.hidden = true;
+  if (workspace === currentWorkspace) syncWorkspace();
+  const retiring = (async () => {
+    await captureCanvas(view);
+    view.editor?.close();
+    view.editor?.remove();
+    view.resize?.disconnect();
+    await view.bridge.close().catch(() => {});
+    view.iframe.remove();
+    await rememberWorkspace(workspace);
+  })();
+  workspace.retiring = retiring;
+  try { await retiring; }
+  finally { if (workspace.retiring === retiring) workspace.retiring = undefined; }
+}
+async function closeApp() {
+  const workspace = currentWorkspace;
+  workspace.request++;
+  workspace.active = null;
+  await retireView(workspace);
+}
+async function openPlugin(workspace, id, resultEvent, { restoring = false } = {}) {
+  const current = workspace.view;
+  if (current?.id === id && (!resultEvent || current.record.resourceUri === resultEvent.resourceUri)) {
+    if (resultEvent) {
+      Object.assign(current.record, { tool: resultEvent.name, args: resultEvent.arguments, result: resultEvent.result });
+      await (await readyBridge(workspace, current)).sendToolResult(resultEvent.result);
+    }
+    return current;
+  }
+  const request = ++workspace.request;
+  const saved = workspace.apps.get(id);
+  const tool = resultEvent?.name ?? saved?.tool;
+  const opened = await api('/api/host/plugin/open', { id, toolName: tool });
+  if (request !== workspace.request) return;
+  const resource = opened.resource.contents.find(c => c.mimeType === 'text/html;profile=mcp-app' && typeof c.text === 'string');
+  if (!resource) throw Error('This plugin returned no MCP App HTML.');
+  await retireView(workspace);
+  if (request !== workspace.request) return;
+
+  const record = {
+    ...saved, tool: opened.tool, resourceUri: resource.uri,
+    args: resultEvent?.arguments ?? saved?.args ?? opened.arguments ?? {},
+    result: resultEvent?.result ?? saved?.result ?? opened.result
+  };
+  if (!resultEvent && id === workshopId && saved?.resourceUri && saved.resourceUri !== resource.uri) delete record.result;
+  workspace.apps.set(id, record);
+  workspace.active = id;
+  if (!restoring) {
+    workspace.plugins.add(id);
+    state.plugins.find(plugin => plugin.id === id)?.skills.forEach(skill => workspace.skills.add(id + '/' + skill.name));
+  }
+  const iframe = document.createElement('iframe');
+  iframe.title = state.plugins.find(plugin => plugin.id === id)?.name ?? id;
+  iframe.setAttribute('sandbox', id === workshopId ? 'allow-scripts allow-downloads' : 'allow-scripts');
   const resourceDomains = resource._meta?.ui?.csp?.resourceDomains;
   const mediaDomains = Array.isArray(resourceDomains) ? resourceDomains.flatMap(value => {
     try {
@@ -231,50 +393,94 @@ async function openPlugin(id, resultEvent) {
   const mediaSources = ['data:', 'blob:', ...mediaDomains].join(' ');
   const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src ${mediaSources}; connect-src 'none'; frame-src 'none'; form-action 'none'">`;
   const html = /<head(?:\s[^>]*)?>/i.test(resource.text) ? resource.text.replace(/<head(?:\s[^>]*)?>/i, match => match + csp) : '<head>' + csp + '</head>' + resource.text;
-  $('app-container').append(iframe); $('app-title').textContent = iframe.title; $('chat-context').textContent = iframe.title; $('display-mode').disabled = false; $('close-app').disabled = false;
+  $('app-container').append(iframe);
   const size = () => ({ width: iframe.clientWidth, height: iframe.clientHeight });
-  bridge = new AppBridge(null, { name: 'Pannrum', version: '0.1.0' }, { serverTools: {}, updateModelContext: {}, message: { text: {} }, openLinks: {}, logging: {} }, { hostContext: { displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'], containerDimensions: size(), theme: 'light', locale: navigator.language } });
-  const thisBridge = bridge;
+  const bridge = new AppBridge(null, { name: 'Pannrum', version: '0.1.0' }, {
+    serverTools: {}, updateModelContext: {}, message: { text: {} }, openLinks: {}, logging: {}
+  }, { hostContext: { displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'], containerDimensions: size(), theme: 'light', locale: navigator.language } });
   let initialized;
-  bridgeReady = new Promise(resolve => { initialized = resolve; });
+  const ready = new Promise(resolve => { initialized = resolve; });
+  const view = { id, record, iframe, bridge, ready, initialized: false, restorePending: id === workshopId && Boolean(record.snapshot) };
+  workspace.view = view;
+  syncWorkspace();
+
   bridge.oncalltool = async params => api('/api/host/tool', { id, name: params.name, arguments: params.arguments ?? {} });
-  bridge.onupdatemodelcontext = async value => api('/api/host/context', { id, value });
-  bridge.onrequestdisplaymode = async ({ mode }) => { const supported = ['inline', 'fullscreen'].includes(mode) ? mode : 'inline'; display(supported); return { mode: supported }; };
-  bridge.onmessage = async ({ content }) => { $('message').value = content.filter(c => c.type === 'text').map(c => c.text).join('\n'); if (!running) await send(); return {}; };
+  bridge.onupdatemodelcontext = async value => {
+    if (JSON.stringify(value).length > 24000) throw Error('The plugin context is too large.');
+    if (workspace.view === view) record.context = value;
+    return {};
+  };
+  bridge.onrequestdisplaymode = async ({ mode }) => {
+    const supported = workspace === currentWorkspace && mode === 'fullscreen' ? 'fullscreen' : 'inline';
+    if (workspace === currentWorkspace && workspace.view === view) display(supported);
+    return { mode: supported };
+  };
+  bridge.onmessage = async ({ content }) => {
+    if (workspace === currentWorkspace && workspace.view === view) {
+      messageInput.value = content.filter(c => c.type === 'text').map(c => c.text).join('\n');
+      if (!running) await send();
+    }
+    return {};
+  };
   bridge.onopenlink = async ({ url }) => {
+    if (workspace !== currentWorkspace || workspace.view !== view) throw Error('Open the corresponding chat to see this editor.');
     const target = new URL(url); if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1') throw Error('This local host opens only local plugin editor links.');
     // Some local plugins provide a dedicated editor.
-    const dialog = document.createElement('dialog'); dialog.style.cssText = 'width:96vw;max-width:none;height:94vh;padding:12px;';
+    view.editor?.close();
+    view.editor?.remove();
+    const dialog = document.createElement('dialog');
+    view.editor = dialog; dialog.style.cssText = 'width:96vw;max-width:none;height:94vh;padding:12px;';
     const close = document.createElement('button'); close.textContent = 'Close editor'; close.onclick = () => { dialog.close(); dialog.remove(); };
     const editor = document.createElement('iframe'); editor.title = 'Offline plugin editor'; editor.style.cssText = 'display:block;width:100%;height:calc(100% - 42px);border:0;margin-top:8px'; editor.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-downloads'); editor.src = target.href;
     dialog.append(close, editor); document.body.append(dialog); dialog.showModal(); return {};
   };
   bridge.oninitialized = async () => {
-    appResize = new ResizeObserver(() => thisBridge.setHostContext({ containerDimensions: size() }));
-    appResize.observe(iframe);
-    await thisBridge.sendToolInput({ arguments: args });
-    await thisBridge.sendToolResult(resultEvent?.result ?? opened.result);
-    initialized();
+    if (workspace.view !== view) { initialized(); return; }
+    view.resize = new ResizeObserver(() => bridge.setHostContext({ containerDimensions: size() }));
+    view.resize.observe(iframe);
+    view.initialized = true;
+    try {
+      await bridge.sendToolInput({ arguments: record.args });
+      if (record.result) await bridge.sendToolResult(record.result);
+      if (id === workshopId && record.snapshot) {
+        const restored = await bridge.callTool({ name: 'pannrum_restore_workspace', arguments: { snapshot: record.snapshot } }, { timeout: 8000 });
+        if (restored.isError) throw Error('The saved Canvas Workshop workspace could not be restored.');
+      }
+    } catch (error) {
+      if (workspace === currentWorkspace && workspace.view === view) $('error').textContent = error.message;
+    } finally {
+      view.restorePending = false;
+      if (workspace === currentWorkspace && workspace.view === view) updateComposer();
+      initialized();
+    }
   };
-  await bridge.connect(new PostMessageTransport(iframe.contentWindow, iframe.contentWindow));
-  iframe.srcdoc = html;
+  try {
+    await bridge.connect(new PostMessageTransport(iframe.contentWindow, iframe.contentWindow));
+    if (workspace.view !== view) return;
+    iframe.srcdoc = html;
+    await rememberWorkspace(workspace);
+    return view;
+  } catch (error) {
+    if (workspace.view === view) await retireView(workspace);
+    throw error;
+  }
 }
-async function readyBridge() {
-  const activeBridge = bridge;
+async function readyBridge(workspace, view = workspace.view) {
+  if (!view) throw Error('The plugin view is unavailable.');
   let timer;
   try {
-    await Promise.race([bridgeReady, new Promise((_, reject) => {
+    await Promise.race([view.ready, new Promise((_, reject) => {
       timer = setTimeout(() => reject(Error('The plugin app could not connect.')), 8000);
     })]);
   } finally { clearTimeout(timer); }
-  if (!activeBridge || activeBridge !== bridge) throw Error('The active plugin app changed. Try again.');
-  return activeBridge;
+  if (workspace.view !== view || !view.initialized) throw Error('The plugin view is unavailable.');
+  return view.bridge;
 }
-async function callAppTool(value) {
+async function callAppTool(workspace, value) {
   let result;
   try {
-    await openPlugin(value.pluginId);
-    const activeBridge = await readyBridge();
+    const view = await openPlugin(workspace, value.pluginId);
+    const activeBridge = await readyBridge(workspace, view);
     result = await activeBridge.callTool({ name: value.name, arguments: value.arguments }, { timeout: 8000 });
   } catch (error) {
     result = { isError: true, content: [{ type: 'text', text: error.message }] };
@@ -282,9 +488,11 @@ async function callAppTool(value) {
   await api('/api/host/chat/app-result', { requestId: value.requestId, result });
 }
 async function send() {
-  if (running || deleting || !$('message').value.trim()) return;
+  if (running || deleting || currentWorkspace?.view?.restorePending || !messageInput.value.trim()) return;
   closePluginPicker();
-  const sendingChat = chatId;
+  const workspace = currentWorkspace;
+  sendingWorkspace = workspace;
+  const sendingChat = workspace.id;
   const message = $('message').value.trim(); $('message').value = ''; running = true; updateComposer(); $('plugins-button').disabled = true; $('error').textContent = '';
   $('messages').querySelector('.welcome')?.remove(); bubble('user', message); const answer = bubble('assistant', '');
   let tokens = {}, stage = $('connection').value === 'simulated' ? 'Preparing simulated reply' : 'Requesting AI', started = performance.now(), done = false;
@@ -293,26 +501,43 @@ async function send() {
   tick(); const timer = setInterval(tick, 250);
   try {
     const enabled = [...chosenPlugins].filter(id => state.plugins.some(p => p.id === id && p.enabled));
-    const response = await fetch('/api/host/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId: sendingChat, message, pluginIds: enabled, skillIds: [...chosenSkills].filter(id => enabled.includes(id.split('/')[0])), profileId: $('connection').value || undefined, mode: $('mode').value }) });
+    const response = await fetch('/api/host/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId: sendingChat, message, pluginIds: enabled, skillIds: [...chosenSkills].filter(id => enabled.includes(id.split('/')[0])), profileId: $('connection').value || undefined, mode: $('mode').value, uiContext: Object.fromEntries(enabled.filter(id => workspace.apps.get(id)?.context).map(id => [id, workspace.apps.get(id).context])) }) });
     if (!response.ok) { const failure = await response.json(); throw Error(failure.message); }
     const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = '';
     const event = async value => {
       if (value.type === 'estimate') tokens = value;
       if (value.type === 'delta') answer.content.textContent += value.text;
       if (value.type === 'tool') { stage = `Using ${value.pluginId}: ${value.name}`; const line = document.createElement('div'); line.className = 'tool-event'; line.textContent = stage; answer.item.before(line); }
-      if (value.type === 'app-tool') await callAppTool(value);
+      if (value.type === 'app-tool') await callAppTool(workspace, value);
       if (value.type === 'tool-result' && !value.app) {
-        if (value.resourceUri) await openPlugin(value.pluginId, value);
-        else if (activePlugin === value.pluginId) await bridge?.sendToolResult(value.result);
+        if (value.resourceUri) await openPlugin(workspace, value.pluginId, value);
+        else if (workspace.view?.id === value.pluginId) {
+          workspace.view.record.result = value.result;
+          await workspace.view.bridge.sendToolResult(value.result);
+        }
       }
       if (value.type === 'tool-error' && sendingChat === chatId) $('error').textContent = value.message;
       if (value.type === 'error') throw Error(value.message);
-      if (value.type === 'done') { done = true; answer.content.textContent = value.reply; answer.item.append(querySummary(value.query)); }
+      if (value.type === 'done') { done = true; workspace.persisted = true; answer.content.textContent = value.reply; answer.item.append(querySummary(value.query)); }
     };
     while (true) { const chunk = await reader.read(); if (chunk.done) break; buffer += decoder.decode(chunk.value, { stream: true }); let at; while ((at = buffer.indexOf('\n')) >= 0) { const line = buffer.slice(0, at); buffer = buffer.slice(at + 1); if (line) await event(JSON.parse(line)); } }
     if (!done) throw Error('The chat response ended early. Review any completed plugin actions before retrying.');
   } catch (error) { if (sendingChat === chatId) $('error').textContent = error.message; answer.item.classList.add('message-error'); if (!answer.content.textContent) answer.content.textContent = 'The request did not complete.'; }
-  finally { clearInterval(timer); $('query').textContent = ''; $('query').hidden = true; running = false; updateComposer(); $('plugins-button').disabled = false; await refresh(); }
+  finally {
+    clearInterval(timer);
+    $('query').textContent = '';
+    $('query').hidden = true;
+    if (workspace !== currentWorkspace) await retireView(workspace);
+    else {
+      await captureCanvas(workspace.view);
+      await rememberWorkspace(workspace);
+    }
+    sendingWorkspace = undefined;
+    running = false;
+    updateComposer();
+    $('plugins-button').disabled = false;
+    await refresh();
+  }
 }
 $('composer').onsubmit = event => { event.preventDefault(); void send(); };
 messageInput.oninput = event => {
@@ -476,17 +701,17 @@ function pluginSettings() {
   $('plugin-settings').replaceChildren();
   for (const plugin of state.plugins) {
     const section = document.createElement('div'); section.className = 'plugin-setting'; const label = document.createElement('label'), checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = plugin.enabled;
-    checkbox.onchange = guarded(async () => { await api('/api/host/plugins/change', { id: plugin.id, enabled: checkbox.checked }); if (!checkbox.checked) { chosenPlugins.delete(plugin.id); for (const id of chosenSkills) if (id.startsWith(plugin.id + '/')) chosenSkills.delete(id); if (activePlugin === plugin.id) await closeApp(); } else chosenPlugins.add(plugin.id); await refresh(); pluginSettings(); });
+    checkbox.onchange = guarded(async () => { await api('/api/host/plugins/change', { id: plugin.id, enabled: checkbox.checked }); if (!checkbox.checked) { chosenPlugins.delete(plugin.id); for (const id of chosenSkills) if (id.startsWith(plugin.id + '/')) chosenSkills.delete(id); if (currentWorkspace.active === plugin.id) await closeApp(); } else chosenPlugins.add(plugin.id); await refresh(); pluginSettings(); });
     label.append(checkbox, `${plugin.name} · ${plugin.version} · ${plugin.author}`); section.append(label);
     const toolLabel = document.createElement('label'), toolCheck = document.createElement('input'); toolCheck.type = 'checkbox'; toolCheck.checked = chosenPlugins.has(plugin.id); toolCheck.disabled = !plugin.enabled; toolCheck.onchange = () => { if (toolCheck.checked) chosenPlugins.add(plugin.id); else { chosenPlugins.delete(plugin.id); for (const id of chosenSkills) if (id.startsWith(plugin.id + '/')) chosenSkills.delete(id); } pluginSettings(); }; toolLabel.append(toolCheck, 'Use this plugin in this chat'); section.append(toolLabel);
     for (const skill of plugin.skills) { const label = document.createElement('label'), check = document.createElement('input'); label.className = 'skill'; check.type = 'checkbox'; check.checked = chosenSkills.has(`${plugin.id}/${skill.name}`); check.disabled = !plugin.enabled || !chosenPlugins.has(plugin.id); check.onchange = () => { const id = `${plugin.id}/${skill.name}`; if (check.checked) chosenSkills.add(id); else chosenSkills.delete(id); }; label.append(check, skill.name + ' — ' + skill.description); section.append(label); }
-    if (!plugin.bundled) { const remove = document.createElement('button'); remove.textContent = 'Remove plugin'; remove.onclick = guarded(async () => { await api('/api/host/plugins/change', { id: plugin.id, remove: true }); chosenPlugins.delete(plugin.id); if (activePlugin === plugin.id) await closeApp(); await refresh(); pluginSettings(); }); section.append(remove); }
+    if (!plugin.bundled) { const remove = document.createElement('button'); remove.textContent = 'Remove plugin'; remove.onclick = guarded(async () => { await api('/api/host/plugins/change', { id: plugin.id, remove: true }); chosenPlugins.delete(plugin.id); if (currentWorkspace.active === plugin.id) await closeApp(); await refresh(); pluginSettings(); }); section.append(remove); }
     $('plugin-settings').append(section);
   }
 }
 $('plugins-button').onclick = () => { pluginSettings(); $('plugins').showModal(); };
 $('close-plugins').onclick = () => $('plugins').close();
 $('plugin-file').onchange = guarded(async () => { const file = $('plugin-file').files[0]; if (!file) return; if (file.size > 24000000) throw Error('Plugin bundles must be below 24 MB.'); const bytes = new Uint8Array(await file.arrayBuffer()); let binary = ''; for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192)); await api('/api/host/plugins/install', { bytes: btoa(binary) }); $('plugin-file').value = ''; await refresh(); pluginSettings(); });
-newChat();
 await refresh();
+await newChat();
 $('new-chat').disabled = false;

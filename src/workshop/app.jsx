@@ -9,6 +9,7 @@ import { hit, loadImages, paint } from './render.mjs';
 import { download, photoTypes, projectBlob, readPhoto, readProject, renderImage } from './files.mjs';
 import { examples, stock, svgBytes } from './examples.mjs';
 import { arrangeLayers, bounds, fitPicture, guidesFrom, localToWorld, measure, paperSizes, rotateLayers, scaleLayers, selectionProject } from './workspace.mjs';
+import { resizeSelection, rotateSelection, selectionFrame, selectionHandles } from './selection.mjs';
 import { dataUrl, printPage, webPage } from './output.mjs';
 import { CanvasOptions, Choice, ColorPalette, Dialog, EditorMenu, EffectControls, MaskControls, OutputPreview, useDialogFocus } from './panels.jsx';
 import { LayerThumbnail, PictureThumbnail } from './thumbnail.jsx';
@@ -204,12 +205,13 @@ function Workshop() {
   const [repair, setRepair] = useState({ mode: 'erase', radius: .08, strength: 1, tolerance: 40, global: false, invert: false });
   const [cloneSource, setCloneSource] = useState(null);
   const [cursor, setCursor] = useState(null);
+  const [cursorMode, setCursorMode] = useState(null);
   const [sampleColor, setSampleColor] = useState('');
   const [transfer, setTransfer] = useState(null);
   const [transferInput, setTransferInput] = useState('');
   const [rulers, setRulers] = useState(false);
   const [query, setQuery] = useState(''), [savedSearches, setSavedSearches] = useState([]);
-  const drag = useRef(null), pending = useRef(false), canvas = useRef(), stage = useRef(), root = useRef();
+  const drag = useRef(null), objectDrag = useRef(null), pending = useRef(false), canvas = useRef(), stage = useRef(), root = useRef();
   const openInput = useRef(), photoInput = useRef(), replaceInput = useRef(), batchInput = useRef(), folderInput = useRef(),
     clipboard = useRef([]), copiedEffects = useRef(null);
   const { project, selected, selection = [] } = history.current;
@@ -222,6 +224,8 @@ function Workshop() {
   const scale = zoom ?? fit;
   const cssWidth = Math.max(1, Math.round(layoutWidth * scale));
   const cssHeight = Math.max(1, Math.round(layoutHeight * scale));
+  const uiScale = cssWidth / layoutWidth;
+  const transformFrame = selectionFrame(layers, selection);
   const pixelRatio = Math.min(devicePixelRatio || 1, 2, maxSide / Math.max(cssWidth, cssHeight),
     Math.sqrt(24_000_000 / (cssWidth * cssHeight)));
 
@@ -231,10 +235,15 @@ function Workshop() {
     setInspectorRevision(value => value + 1);
     setEffectPreview(null);
   }
-  function select(next, additive = false) {
-    const group = layers[next]?.Group;
-    const targets = group && !additive ? layers.flatMap((item, index) => item.Group === group ? [index] : []) : [next];
-    const indices = next < 0 ? [] : additive ? selection.includes(next) ? selection.filter(index => index !== next) : [...selection, next] : targets;
+  function objectIndices(index, individual = false) {
+    if (index < 0) return [];
+    const group = layers[index]?.Group;
+    return group && !individual ? layers.flatMap((item, i) => item.Group === group ? [i] : []) : [index];
+  }
+  function select(next, additive = false, individual = false) {
+    const targets = objectIndices(next, individual);
+    const indices = !additive ? targets : targets.every(index => selection.includes(index)) ?
+      selection.filter(index => !targets.includes(index)) : [...new Set([...selection, ...targets])];
     selectIndices(indices, indices.includes(next) ? next : indices.at(-1) ?? -1);
   }
   function selectIndices(indices, primary = indices.at(-1) ?? -1) {
@@ -322,6 +331,20 @@ function Workshop() {
     commit({ ...project, Layers: order.map(index => layers[index]) }, order.indexOf(selected),
       order.flatMap((index, i) => set.has(index) ? [i] : []));
     setTool('Move');
+  }
+  function dropObject(event, index) {
+    if (!objectDrag.current || busy) return;
+    event.preventDefault();
+    const { primary, indices } = objectDrag.current;
+    objectDrag.current = null;
+    if (indices.includes(index)) return;
+    const row = event.currentTarget.getBoundingClientRect();
+    const above = event.clientY < row.top + row.height / 2;
+    const order = layers.map((_, i) => i).filter(i => !indices.includes(i));
+    order.splice(order.indexOf(index) + Number(above), 0, ...indices);
+    if (order.every((value, i) => value === i)) return;
+    commit({ ...project, Layers: order.map(i => layers[i]) }, order.indexOf(primary),
+      order.flatMap((i, next) => indices.includes(i) ? [next] : []));
   }
   function removeLayer() {
     if (!layer) return;
@@ -673,11 +696,35 @@ function Workshop() {
       Closed: name === 'Freeform', End: name === 'Arrow' && points.length > 1, Source: pen.source },
       Name: ['Curve','Freeform','Arrow'].includes(name) ? name : next.Name };
   }
+  function objectAt(at) {
+    const ctx = canvas.current.getContext('2d');
+    return layers.findLastIndex(item => hit(ctx, item, at));
+  }
+  function transformAt(at) {
+    if (play) return null;
+    if (backgroundHandles && Math.hypot(at.X - project.Width, at.Y - project.Height) * uiScale <= 7)
+      return { type: 'Resize background', cursor: 'nwse-resize' };
+    if (!transformFrame) return null;
+    let nearest = null, distance = 7;
+    for (const handle of selectionHandles(transformFrame, uiScale).handles) {
+      const d = Math.hypot(handle.X - at.X, handle.Y - at.Y) * uiScale;
+      if (d < distance) { nearest = handle; distance = d; }
+    }
+    return nearest;
+  }
+  function movePointer(event) {
+    const at = point(event);
+    setCursor(at);
+    if (tool === 'Move') setCursorMode(drag.current?.cursor ??
+      (event.altKey ? null : transformAt(at)?.cursor) ?? (objectAt(at) >= 0 ? 'move' : 'default'));
+    const frame = updateGesture(event, at);
+    if (frame) setPreview(frame);
+  }
   function down(event) {
     if (event.button !== 0 || drag.current || pending.current) return;
     const at = point(event);
     if (tool === 'Format Painter') {
-      const index = layers.findLastIndex(item => hit(canvas.current.getContext('2d'), item, at));
+      const index = objectAt(at);
       if (index < 0) return;
       const next = layers.map((item, i) => i === index ? parseLayer({ ...item, ...copiedFormat.current }) : item);
       commit({ ...project, Layers: next }, index);
@@ -698,25 +745,21 @@ function Workshop() {
       return;
     }
     if (tool === 'Move') {
-      if (backgroundHandles && Math.hypot(at.X - project.Width, at.Y - project.Height) < 10 / scale) {
-        drag.current = { id: event.pointerId, start: at, tool: 'Resize background' };
+      const handle = event.altKey ? null : transformAt(at);
+      if (handle) {
+        drag.current = { id: event.pointerId, start: at, indices: selection, frame: transformFrame,
+          handle, tool: handle.type, cursor: handle.cursor };
+        setCursorMode(handle.cursor);
         event.currentTarget.setPointerCapture(event.pointerId); return;
       }
-      const local = layer && inversePoint(layer, at);
-      const resizeHandle = local && Math.hypot(local.X - layer.X - layer.Width, local.Y - layer.Y - layer.Height) < 10 / scale;
-      const rotateHandle = local && Math.hypot(local.X - layer.X - layer.Width / 2, local.Y - layer.Y + 11 / scale) < 10 / scale;
-      if (resizeHandle || rotateHandle) {
-        drag.current = { id: event.pointerId, start: at, index: selected, source: layer, tool: resizeHandle ? 'Resize' : 'Rotate' };
-        event.currentTarget.setPointerCapture(event.pointerId); return;
-      }
-      const index = layers.findLastIndex(item => hit(canvas.current.getContext('2d'), item, at));
+      const index = objectAt(at);
       const additive = event.shiftKey || event.ctrlKey || event.metaKey;
-      const group = layers[index]?.Group;
-      const indices = selection.includes(index) ? selection : group ? layers.flatMap((item, i) => item.Group === group ? [i] : []) : [index];
-      if (additive || !selection.includes(index)) select(index, additive);
+      const keep = !event.altKey && selection.includes(index);
+      const indices = keep ? selection : objectIndices(index, event.altKey);
+      if (additive || !keep) select(index, additive, event.altKey);
       if (additive) return;
       if (index < 0) return;
-      drag.current = { id: event.pointerId, start: at, index, indices, source: layers[index], tool };
+      drag.current = { id: event.pointerId, start: at, index, indices, source: layers[index], tool, cursor: 'move' };
     } else if (tool === 'Pan') {
       drag.current = { id: event.pointerId, tool, x: event.clientX, y: event.clientY, left: stage.current.scrollLeft, top: stage.current.scrollTop };
     } else if (tool === 'Nodes' && layer?.Kind === Kind.Stroke) {
@@ -731,10 +774,9 @@ function Workshop() {
     }
     if (drag.current) event.currentTarget.setPointerCapture(event.pointerId);
   }
-  function updateGesture(event) {
+  function updateGesture(event, at = point(event)) {
     const gesture = drag.current;
     if (!gesture || gesture.id !== event.pointerId) return;
-    const at = point(event);
     if (gesture.tool === 'Resize background') {
       const width = clamp(Math.round(project.Width + at.X - gesture.start.X), 1, maxSide);
       const proposed = event.shiftKey ? width * project.Height / project.Width : project.Height + at.Y - gesture.start.Y;
@@ -752,17 +794,12 @@ function Workshop() {
       return { project: { ...project, Layers: gesture.next }, selected };
     }
     if (gesture.tool === 'Resize' || gesture.tool === 'Rotate') {
-      const source = gesture.source;
-      const local = inversePoint(source, at);
-      const delta = inversePoint(source, gesture.start);
-      const cx = source.X + source.Width / 2, cy = source.Y + source.Height / 2;
-      const angle = (Math.atan2(at.Y - cy, at.X - cx) - Math.atan2(gesture.start.Y - cy, gesture.start.X - cx)) * 180 / Math.PI;
-      const width = clamp(source.Width + local.X - delta.X, 1, maxSide);
-      const height = clamp(event.shiftKey ? width * source.Height / source.Width : source.Height + local.Y - delta.Y, 1, maxSide);
-      const next = gesture.tool === 'Resize' ? { ...source, Width: width, Height: height } :
-        { ...source, Angle: (source.Angle + angle + 360) % 360 };
-      gesture.next = layers.map((item, index) => index === gesture.index ? next : item);
-      return { project: { ...project, Layers: gesture.next }, selected: gesture.index };
+      const { indices, frame, handle, start } = gesture;
+      const moved = Math.hypot(at.X - start.X, at.Y - start.Y) * uiScale >= .5;
+      gesture.next = !moved ? null : gesture.tool === 'Resize'
+        ? resizeSelection(layers, indices, frame, handle, start, at, event.ctrlKey || event.metaKey)
+        : rotateSelection(layers, indices, frame, start, at);
+      return { project: gesture.next ? { ...project, Layers: gesture.next } : project, selected: indices };
     }
     if (gesture.tool === 'Move') {
       const { source, start, index } = gesture;
@@ -873,6 +910,36 @@ function Workshop() {
   useLayoutEffect(() => {
     app.oncalltool = ({ name, arguments: args = {} }) => {
       try {
+        if (app.getHostVersion()?.name === 'Pannrum' && name === 'pannrum_save_workspace') {
+          return { content: [], structuredContent: {
+            activeIndex: documents.findIndex(document => document.id === active.id),
+            documents: documents.map(({ name, saved, history }) => ({
+              name, ...history.current, unsaved: saved !== history.current.project
+            }))
+          } };
+        }
+        if (app.getHostVersion()?.name === 'Pannrum' && name === 'pannrum_restore_workspace') {
+          const snapshot = args.snapshot;
+          if (!snapshot || !Array.isArray(snapshot.documents) || !snapshot.documents.length ||
+              !Number.isInteger(snapshot.activeIndex) || snapshot.activeIndex < 0 || snapshot.activeIndex >= snapshot.documents.length)
+            throw Error('Invalid Canvas Workshop workspace.');
+          const restored = snapshot.documents.map((item, id) => {
+            if (typeof item.name !== 'string') throw Error('Invalid Canvas Workshop picture name.');
+            const doc = makeDocument(id, item.project, item.name);
+            const count = doc.history.current.project.Layers.length;
+            const inBounds = index => Number.isInteger(index) && index >= 0 && index < count;
+            doc.history.current.selection = (Array.isArray(item.selection) ? item.selection : []).filter(inBounds);
+            doc.history.current.selected = inBounds(item.selected) ? item.selected : -1;
+            if (item.unsaved) doc.saved = null;
+            return doc;
+          });
+          flushSync(() => {
+            setDocuments(restored);
+            nextId.current = restored.length;
+            activate(snapshot.activeIndex);
+          });
+          return { content: [] };
+        }
         const text = runPictureTool(name, args, {
           get picture() { return describePicture(project, pictureRevision.current, selection); },
           unavailable: busy || !!dialog || !!drag.current,
@@ -961,7 +1028,8 @@ function Workshop() {
       Layers: source.Layers.map((item, index) => index === selected ? { ...item, Effects: [...item.Effects, effectPreview] } : item) } : source;
     paint(canvas.current.getContext('2d'), edited, images, {
       selected: play ? -1 : (preview?.selected ?? (tool === 'Move' || tool === 'Nodes' ? selection : -1)),
-      scale: canvas.current.width / layoutWidth, scaleY: canvas.current.height / layoutHeight,
+      scale: canvas.current.width / layoutWidth, scaleY: canvas.current.height / layoutHeight, uiScale,
+      transformHandles: tool === 'Move' && !play,
       trace: preview?.trace, region: preview?.region, origin, nodes: tool === 'Nodes', backgroundHandle: backgroundHandles,
       grid: grid ? gridSize : 0, guides: showGuides, time: play ? time : undefined,
       brush: tool === 'Repair' && layer ? { pointer: cursor, radius: Math.max(1, repair.radius * Math.min(layer.Width, layer.Height)),
@@ -970,7 +1038,7 @@ function Workshop() {
           Y: layer.Photo.FlipVertical ? 1 - cloneSource.Y : cloneSource.Y
         }) : null } : null
     });
-  }, [project, images, preview, scale, pixelRatio, selected, selection, tool, cssWidth, cssHeight,
+  }, [project, images, preview, uiScale, pixelRatio, selected, selection, tool, cssWidth, cssHeight,
     layoutWidth, layoutHeight, origin.X, origin.Y, grid, gridSize, showGuides, play, time, effectPreview, layer, cloneSource,
     repair.mode, repair.radius, backgroundHandles, tool === 'Repair' ? cursor : null]);
   useEffect(() => {
@@ -1017,7 +1085,14 @@ function Workshop() {
   }
   function groupSelection(clear = false) {
     if (!clear && selection.length < 2) return;
-    const id = clear ? null : crypto.randomUUID();
+    if (clear) {
+      const groups = new Set(selection.map(index => layers[index].Group).filter(Boolean));
+      if (!groups.size) return;
+      const indices = layers.flatMap((item, index) => groups.has(item.Group) || selection.includes(index) ? [index] : []);
+      commit({ ...project, Layers: layers.map(item => groups.has(item.Group) ? { ...item, Group: null } : item) }, selected, indices);
+      return;
+    }
+    const id = crypto.randomUUID();
     editSelection(item => ({ ...item, Group: id }));
   }
   function setEditorTool(name) {
@@ -1207,7 +1282,7 @@ function Workshop() {
       command('Pan and Zoom', 'search', () => { setNavigator(value => !value); setScratch(true); setEditorTool('Pan'); }),
       command(scratch ? 'Hide scratch area' : 'Show scratch area', 'crop', () => setScratch(value => !value)),
       command(rulers ? 'Hide rulers' : 'Show rulers', 'resize', () => setRulers(value => !value)),
-      command(layersVisible ? 'Hide layers' : 'Show layers', 'gallery', () => setLayersVisible(value => !value)),
+      command(layersVisible ? 'Hide Object List' : 'Show Object List', 'gallery', () => setLayersVisible(value => !value)),
       command(propertiesVisible ? 'Hide properties' : 'Show properties', 'settings', () => setPropertiesVisible(value => !value)),
       command(snap ? 'Disable Snap to Grid' : 'Enable Snap to Grid', 'texture', () => setSnap(value => !value)),
       command(play ? 'Pause animation' : 'Play animation', 'motion', () => setPlay(value => !value)),
@@ -1398,8 +1473,8 @@ function Workshop() {
           {item.name}{item.saved !== item.history.current.project ? ' •' : ''}</button>)}
     </nav>
     <div className="editor" data-panel={panel} data-hide-layers={!layersVisible} data-hide-properties={!propertiesVisible}>
-      <aside className="layers-panel" aria-label="Layers" hidden={!layersVisible}>
-        <div className="panel-head"><h2>Layers</h2><span>{layers.length}</span></div>
+      <aside className="layers-panel" aria-label="Objects" hidden={!layersVisible}>
+        <div className="panel-head"><h2>Objects</h2><span>{layers.length}</span></div>
         <div className="add-tools">
           <button onClick={() => photoInput.current.click()} disabled={busy || layers.length >= maxLayers}>＋ Photo</button>
           <button onClick={() => addKind(Kind.Text)} disabled={busy || layers.length >= maxLayers}>＋ Text</button>
@@ -1414,12 +1489,21 @@ function Workshop() {
             ...command(name, 'gallery', () => addStock(name)), preview: 'data:image/svg+xml;base64,' + svgBytes(stock[name])
           }} />)}
         </EditorMenu>
-        <ol className="layer-list">
-          {layers.map((item, index) => ({ item, index })).reverse().map(({ item, index }) => <li key={index}>
+        <ol className="layer-list" aria-label="Object stacking order">
+          {layers.map((item, index) => ({ item, index })).reverse().map(({ item, index }) => <li key={index}
+            onDragOver={event => { if (objectDrag.current) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }}
+            onDrop={event => dropObject(event, index)}>
             <button aria-pressed={selection.includes(index)} className={!item.Visible ? 'layer-hidden' : ''}
-              onClick={event => select(index, event.shiftKey || event.ctrlKey || event.metaKey)}>
+              draggable={!busy} title={item.Group ? 'Grouped object. Alt-click to edit this object on its own.' : 'Select object. Drag to change stacking order.'}
+              onClick={event => select(index, event.shiftKey || event.ctrlKey || event.metaKey, event.altKey)}
+              onDragStart={event => {
+                objectDrag.current = { primary: index, indices: objectIndices(index, event.altKey) };
+                event.dataTransfer.effectAllowed = 'move';
+                event.dataTransfer.setData('application/x-canvas-workshop-object', String(index));
+              }} onDragEnd={() => { objectDrag.current = null; }}>
               <span className="layer-mark" aria-hidden="true"><LayerThumbnail layer={item} /></span>
-              <span className="layer-label"><strong>{item.Name || 'Layer'}</strong><small>{kindNames[item.Kind]}{item.Visible ? '' : ' · Hidden'}</small></span>
+              <span className="layer-label"><strong>{item.Name || 'Object'}</strong><small>{kindNames[item.Kind]}{item.Visible ? '' : ' · Hidden'}</small></span>
+              {item.Group && <span className="object-group-icon" aria-hidden="true"><RibbonIcon name="clone" /></span>}
             </button>
           </li>)}
         </ol>
@@ -1442,14 +1526,15 @@ function Workshop() {
           {rulers && <><Ruler pixels={layoutWidth} css={cssWidth} origin={origin.X} units={project.Units} dpi={project.Resolution} />
             <Ruler pixels={layoutHeight} css={cssHeight} origin={origin.Y} units={project.Units} dpi={project.Resolution} vertical /></>}
           <canvas ref={canvas} aria-label="Artwork canvas" tabIndex="0" width={Math.max(1, Math.round(cssWidth * pixelRatio))}
-            height={Math.max(1, Math.round(cssHeight * pixelRatio))} style={{ width: cssWidth, height: cssHeight }}
-            onPointerDown={down} onPointerMove={e => { setCursor(point(e)); const frame = updateGesture(e); if (frame) setPreview(frame); }}
-            onPointerLeave={() => setCursor(null)}
+            height={Math.max(1, Math.round(cssHeight * pixelRatio))} data-cursor={tool === 'Move' ? cursorMode : undefined}
+            style={{ width: cssWidth, height: cssHeight, cursor: tool === 'Move' && cursorMode !== 'rotate' ? cursorMode : undefined }}
+            onPointerDown={down} onPointerMove={movePointer}
+            onPointerLeave={() => { setCursor(null); if (!drag.current) setCursorMode(null); }}
             onPointerUp={e => end(e)} onPointerCancel={e => end(e, true)} onLostPointerCapture={e => end(e, true)} />
         </div></div>
       </section>
-      <aside className="properties-panel" aria-label="Layer properties" hidden={!propertiesVisible}>
-        <div className="panel-head"><h2>Layer properties</h2></div>
+      <aside className="properties-panel" aria-label="Object properties" hidden={!propertiesVisible}>
+        <div className="panel-head"><h2>Object properties</h2></div>
         <Inspector key={active.id + '/' + selected + '/' + inspectorRevision} layer={layer} apply={changeLayer} cutout={changeCutout} tracing={tool === 'Trace'}
           advanced={layer && <>
             <div className="button-wrap"><button type="button" onClick={() => { setSolidPalette(false); beginDialog('Palette'); }}>Palette</button>
@@ -1625,7 +1710,8 @@ function Workshop() {
     </Dialog>}
     {dialog === 'Shortcuts' && <Dialog title={dialog} close={closeDialog}>
       <p>Ctrl+A selects all. Ctrl+C, X and V copy, cut and paste editable layers between open projects. Ctrl+D duplicates, Ctrl+G groups, and Ctrl+Shift+G ungroups.</p>
-      <p>F2 and F3 toggle panels. F6 cycles focus. Shift-click adds a layer, arrow keys nudge, Ctrl+up and down reorder, and Alt overrides snap.</p>
+      <p>F2 and F3 toggle panels. Shift-click adds an object or group. Alt-click selects one object inside a group. Drag an Object List row to reorder it.</p>
+      <p>Drag a corner to resize proportionally, an edge to resize on one axis, or the round handle to rotate. Ctrl-drag resizes around the centre.</p>
       <p>Ctrl+Z undoes an edit. Ctrl+Y redoes it. Escape cancels the current gesture or preview.</p>
     </Dialog>}
     {dialog === 'History' && <Dialog title={dialog} close={closeDialog}>

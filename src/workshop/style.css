@@ -189,8 +189,11 @@ canvas {
   display: block; box-shadow: 0 7px 27px #0009, 0 0 0 1px #586a66; touch-action: none;
   background: repeating-conic-gradient(#a1a8a5 0% 25%, #e4e8e4 0% 50%) 0 0 / 16px 16px;
 }
-.tool-move canvas { cursor: grab; }
-.tool-move canvas:active { cursor: grabbing; }
+.tool-move canvas[data-cursor=rotate] {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M20 10a8 8 0 1 0-2 8m2-13v5h-5' fill='none' stroke='%23111b20' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M20 10a8 8 0 1 0-2 8m2-13v5h-5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") 12 12, crosshair;
+}
+.object-group-icon { flex: none; margin-inline-start: auto; color: var(--muted); }
+.object-group-icon .ribbon-icon { width: 13px; height: 13px; }
 .tool-brush canvas, .tool-line canvas, .tool-trace canvas, .tool-arrow canvas, .drawing-shape canvas,
 .tool-format-painter canvas { cursor: crosshair; }
 .tool-curve canvas, .tool-freeform canvas, .tool-region canvas, .tool-mask canvas, .tool-repair canvas, .tool-sample canvas, .tool-nodes canvas { cursor: crosshair; }

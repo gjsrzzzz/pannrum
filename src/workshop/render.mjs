@@ -1,5 +1,7 @@
 import { Kind, inversePoint } from './model.mjs';
 import { adjustImage, finishLayer } from './pixels.mjs';
+import { selectionFrame, selectionHandles } from './selection.mjs';
+import { localToWorld } from './workspace.mjs';
 
 const points = list => list.map(([X, Y]) => ({ X, Y }));
 const polygons = {
@@ -334,26 +336,44 @@ export function paint(ctx, project, images, options = {}) {
     }
     paintLayer(ctx, animated, images);
   }
-  for (const index of Array.isArray(selected) ? selected : [selected]) {
-    const layer = project.Layers[index];
-    if (!layer) continue;
+  const selectedIndices = Array.isArray(selected) ? selected : [selected];
+  const frame = selectionFrame(project.Layers, selectedIndices);
+  const uiScale = options.uiScale ?? scale;
+  if (frame) {
+    const { corners, handles, top, rotation } = selectionHandles(frame, uiScale);
     ctx.save();
-    const { X, Y, Width: w, Height: h, Angle } = layer;
-    ctx.translate(X + w / 2, Y + h / 2);
-    ctx.rotate(Angle * Math.PI / 180);
+    ctx.beginPath();
+    ctx.moveTo(corners[0].X, corners[0].Y);
+    for (const corner of corners.slice(1)) ctx.lineTo(corner.X, corner.Y);
+    ctx.closePath();
     ctx.strokeStyle = '#072D32';
-    ctx.lineWidth = 3 / scale;
-    ctx.strokeRect(-w / 2, -h / 2, w, h);
-    ctx.setLineDash([5 / scale, 3 / scale]);
+    ctx.lineWidth = 3 / uiScale;
+    ctx.stroke();
+    ctx.setLineDash([5 / uiScale, 3 / uiScale]);
     ctx.strokeStyle = '#B5FCDA';
-    ctx.lineWidth = 1.5 / scale;
-    ctx.strokeRect(-w / 2, -h / 2, w, h);
+    ctx.lineWidth = 1.5 / uiScale;
+    ctx.stroke();
     ctx.setLineDash([]);
     ctx.fillStyle = '#B5FCDA';
-    ctx.fillRect(w / 2 - 3 / scale, h / 2 - 3 / scale, 6 / scale, 6 / scale);
-    ctx.fillRect(-3 / scale, -h / 2 - 14 / scale, 6 / scale, 6 / scale);
-    if (options.nodes && layer.Kind === Kind.Stroke) for (const point of layer.Path) {
-      ctx.fillRect((point.X - .5) * w - 3 / scale, (point.Y - .5) * h - 3 / scale, 6 / scale, 6 / scale);
+    if (options.transformHandles) {
+      ctx.beginPath();
+      ctx.moveTo(top.X, top.Y);
+      ctx.lineTo(rotation.X, rotation.Y);
+      ctx.stroke();
+      ctx.strokeStyle = '#072D32';
+      ctx.lineWidth = 1 / uiScale;
+      for (const handle of handles) {
+        ctx.beginPath();
+        if (handle.type === 'Rotate') ctx.arc(handle.X, handle.Y, 4.5 / uiScale, 0, Math.PI * 2);
+        else ctx.rect(handle.X - 3.5 / uiScale, handle.Y - 3.5 / uiScale, 7 / uiScale, 7 / uiScale);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    const nodeLayer = project.Layers[selectedIndices[0]];
+    if (options.nodes && nodeLayer?.Kind === Kind.Stroke) for (const point of nodeLayer.Path) {
+      const { X, Y } = localToWorld(nodeLayer, point);
+      ctx.fillRect(X - 3 / uiScale, Y - 3 / uiScale, 6 / uiScale, 6 / uiScale);
     }
     ctx.restore();
   }
@@ -364,10 +384,10 @@ export function paint(ctx, project, images, options = {}) {
     ctx.stroke();
   }
   if (options.backgroundHandle) {
-    const size = 8 / scale;
+    const size = 8 / uiScale;
     ctx.fillStyle = '#FBDB72';
     ctx.fillRect(project.Width - size / 2, project.Height - size / 2, size, size);
-    ctx.strokeStyle = '#1B292B'; ctx.lineWidth = 1 / scale;
+    ctx.strokeStyle = '#1B292B'; ctx.lineWidth = 1 / uiScale;
     ctx.strokeRect(project.Width - size / 2, project.Height - size / 2, size, size);
   }
   ctx.restore();

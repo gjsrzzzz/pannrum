@@ -5,6 +5,31 @@ import path from 'node:path';
 import { MemoryKV } from '../../src/core/memory.ts';
 import { HostChat } from '../../scripts/host/chat.mjs';
 
+test('plugin commands accept a space after the at sign in offline chat', async () => {
+  const id = 'christmas-citation';
+  const plugins = {
+    list: () => [{ id, name: 'Christmas Citation', enabled: true }],
+    plugins: new Map([[id, { skills: [] }]]),
+    offlineTool: async pluginId => {
+      assert.equal(pluginId, id);
+      return { id, name: 'handle_prompt', resourceUri: 'ui://christmas-citation/viewer.html' };
+    },
+    call: async (pluginId, name, args) => {
+      assert.equal(pluginId, id);
+      assert.equal(name, 'handle_prompt');
+      assert.deepEqual(args, { prompt: 'tell me about the reader' });
+      return { content: [{ type: 'text', text: 'Page 7 · The Reader' }] };
+    }
+  };
+  const chat = new HostChat({ store: new MemoryKV(), plugins, profiles: async () => undefined });
+  const events = [];
+  const result = await chat.send({
+    message: '@ pannrum christmas citation tell me about the reader', pluginIds: []
+  }, event => events.push(event));
+  assert.equal(result.messages.at(-1).text, 'Page 7 · The Reader');
+  assert.equal(events.find(event => event.type === 'tool-result')?.resourceUri, 'ui://christmas-citation/viewer.html');
+});
+
 test('Azure CLI authorization retries the alternate audience and leaves replay independent of sign-in', async t => {
   const recordings = path.resolve('.tmp/azure-cache-' + crypto.randomUUID());
   t.after(() => fs.rm(recordings, { recursive: true, force: true }));

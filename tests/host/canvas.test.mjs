@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { once } from 'node:events';
 import { chromium } from 'playwright-core';
 import { harness } from './harness.mjs';
 import { parseProject } from '../../src/workshop/model.mjs';
@@ -177,32 +178,58 @@ test('new chats clear the draft and deleted chats can be undone from the Recycle
   await page.getByRole('log').getByText('Second conversation', { exact: true }).waitFor();
 });
 
-test('a new chat appears immediately while an earlier reply is still in progress', { timeout: 30000 }, async t => {
+test('a new chat clears the canvas while the earlier chat keeps its in-flight edits', { timeout: 45000 }, async t => {
   const h = await harness(t);
   const browser = await chromium.launch({ executablePath: edge, headless: true, chromiumSandbox: false });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
-  const pending = Promise.withResolvers(), resume = Promise.withResolvers();
-  await page.route('**/api/host/chat', async route => {
-    pending.resolve();
-    await resume.promise;
-    await route.continue();
-  });
   await page.goto(h.launch.url);
   await page.getByRole('combobox', { name: 'AI connection' }).getByRole('option', { name: 'Simulated chat' }).waitFor({ state: 'attached' });
   const message = page.getByRole('textbox', { name: 'Message' });
-  await message.fill('Earlier conversation');
+  const card = page.frameLocator('#app-container iframe:not([hidden])');
+  const original = '@pannrum canvas-workshop create a Christmas tree';
+  const edit = '@pannrum canvas-workshop change the background to #263755';
+  await message.fill(original);
+  await message.press('Enter');
+  const originalEntry = page.locator('#history').getByRole('button', { name: original, exact: true });
+  await originalEntry.waitFor();
+  const id = await originalEntry.getAttribute('data-chat-id');
+  await card.getByText('800 × 520 px').waitFor();
+  const pending = Promise.withResolvers(), resume = Promise.withResolvers();
+  await page.route('**/api/host/chat', async route => {
+    pending.resolve(route.request().postDataJSON());
+    await resume.promise;
+    await route.continue();
+  });
+  await message.fill(edit);
   await message.press('Enter');
   try {
-    await pending.promise;
+    const request = await pending.promise;
+    assert.equal(request.chatId, id);
+    assert.equal(JSON.parse(request.uiContext['canvas-workshop'].content[0].text).width, 800);
     await page.getByRole('group', { name: 'Chats', exact: true }).getByRole('button', { name: 'New chat', exact: true }).click();
     await page.locator('#history').getByRole('button', { name: 'New chat', exact: true }).waitFor();
     await page.getByRole('heading', { name: 'Your local workspace' }).waitFor();
+    await page.getByRole('heading', { name: 'Open a plugin' }).waitFor();
+    assert.equal(await page.locator('#app-container iframe:visible').count(), 0);
   } finally { resume.resolve(); }
-  await page.locator('#history').getByRole('button', { name: 'Earlier conversation', exact: true }).waitFor();
-  assert.equal(await page.getByRole('log').getByText('Earlier conversation', { exact: true }).count(), 0);
-  await page.reload();
+  await page.waitForFunction(() => !document.getElementById('plugins-button').disabled);
+  assert.equal(await page.getByRole('log').getByText(edit, { exact: true }).count(), 0);
+  await page.getByRole('heading', { name: 'Open a plugin' }).waitFor();
+  const { value: stored } = await h.call('/api/host/history/workspace?id=' + id);
+  assert.equal(stored.active, 'canvas-workshop');
+  assert.ok(stored.apps.find(([plugin]) => plugin === 'canvas-workshop')[1].snapshot);
+  const stopped = once(h.child, 'exit');
+  h.child.stdin.end();
+  await stopped;
+  const restarted = await harness(t, {}, h.data);
+  await page.goto(restarted.launch.url);
   await page.locator('#history').getByRole('button', { name: 'New chat', exact: true }).waitFor();
+  await originalEntry.click();
+  await page.getByRole('log').getByText(edit, { exact: true }).waitFor();
+  await card.getByRole('button', { name: 'Present Rectangle', exact: true }).first().waitFor();
+  const background = await card.locator('canvas').evaluate(canvas => [...canvas.getContext('2d').getImageData(5, 5, 1, 1).data]);
+  assert.deepEqual(background, [38, 55, 85, 255]);
 });
 
 test('the chat plugin picker opens Canvas Workshop and routes simulated create and edit prompts', { timeout: 45000 }, async t => {

@@ -59,7 +59,7 @@ export function rotateLayers(layers, indices, angle) {
   });
 }
 export function selectionProject(project, selection) {
-  const layers = selection.map(index => project.Layers[index]).filter(Boolean);
+  const layers = project.Layers.filter((_, index) => selection.includes(index));
   const box = bounds(layers);
   if (!box) throw Error('Select a layer to export.');
   const Width = Math.max(1, box.Right - box.X), Height = Math.max(1, box.Bottom - box.Y);
