@@ -1024,10 +1024,26 @@ function Workshop() {
   }
 
   const pictureRevision = useRef();
+  const importedDrafts = useRef(new Set());
   useLayoutEffect(() => {
     pictureRevision.current = crypto.randomUUID();
   }, [active.id, history.current]);
   useLayoutEffect(() => {
+    const createFromChat = (next, title) => flushSync(() => {
+      replace(next, title, true);
+      setStatus('Created ' + title + ' from chat.');
+    });
+    app.ontoolresult = result => {
+      if (result.structuredContent?.revision && result.structuredContent.revision !== cardRevision) {
+        setError('The card version differs from the server. Refresh the app connection and open a fresh card.');
+        return;
+      }
+      const draft = result._meta?.['pannrum/picture'];
+      if (result.isError || typeof draft?.id !== 'string' || importedDrafts.current.has(draft.id)) return;
+      importedDrafts.current.add(draft.id);
+      try { runPictureTool('create_picture', draft.args, { create: createFromChat }); }
+      catch (error) { setError(error.message); }
+    };
     app.oncalltool = ({ name, arguments: args = {} }) => {
       try {
         if (app.getHostVersion()?.name === 'Pannrum' && name === 'pannrum_save_workspace') {
@@ -1067,10 +1083,7 @@ function Workshop() {
         const text = runPictureTool(name, args, {
           get picture() { return describePicture(project, pictureRevision.current, selection); },
           unavailable: busy || !!dialog || !!drag.current,
-          create: (next, title) => flushSync(() => {
-            replace(next, title, true);
-            setStatus('Created ' + title + ' from chat.');
-          }),
+          create: createFromChat,
           edit: operations => {
             const next = applyPictureEdits(project, operations, activeLayer.Id);
             let selectedLayers = selection, primary = selected;
@@ -1105,10 +1118,6 @@ function Workshop() {
       root.current?.style.setProperty('--inline-height', height ? height + 'px' : '1000px');
     };
     app.onhostcontextchanged = () => onHost(app.getHostContext());
-    app.ontoolresult = result => {
-      if (result.structuredContent?.revision && result.structuredContent.revision !== cardRevision)
-        setError('The card version differs from the server. Refresh the app connection and open a fresh card.');
-    };
     app.connect().then(() => { onHost(app.getHostContext()); setConnected(true); })
       .catch(() => setStatus('The editor is available. Its host connection could not be established.'));
     return () => { app.close().catch(() => {}); };
