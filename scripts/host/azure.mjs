@@ -55,6 +55,47 @@ async function runAzure(args) {
   catch { throw Error('Azure CLI returned an unreadable response.'); }
 }
 
+export async function readAzureInferenceFailure(response, phase) {
+  let body = '';
+  const reader = response.body?.getReader();
+  if (reader) {
+    const decoder = new TextDecoder();
+    let remaining = 8192;
+    try {
+      while (remaining > 0) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        const data = chunk.value.subarray(0, remaining);
+        remaining -= data.byteLength;
+        body += decoder.decode(data, { stream: true });
+      }
+      body += decoder.decode();
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  }
+
+  let bodyCode;
+  try { bodyCode = JSON.parse(body)?.error?.code; } catch {}
+  const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(value) ? value : undefined;
+  const headerCode = identifier(response.headers.get('x-ms-error-code'));
+  const code = headerCode ?? identifier(bodyCode);
+  const request = identifier(response.headers.get('x-ms-request-id') ?? response.headers.get('apim-request-id'));
+  const scopeError = /insufficient_scope/i.test(response.headers.get('www-authenticate') ?? '');
+  const permission = scopeError || /PermissionDenied|AuthorizationFailed|does not have (access to|permission)/i.test(body + ' ' + (code ?? ''));
+  const audience = [headerCode, bodyCode].some(value => /^(InvalidAuthenticationTokenAudience|InvalidAudience)$/i.test(value ?? ''))
+    || /incorrect audience|invalid audience/i.test(body);
+  const details = (code ? ' Azure code ' + code + '.' : '') + (request ? ' Request ID ' + request + '.' : '');
+  if (response.status === 403 || permission) {
+    const hint = /Virtual Network|Firewall|Public network access is disabled/i.test(body)
+      ? ' Azure reported a network or firewall restriction for this endpoint.'
+      : permission ? " Azure reported a permission restriction. Check the signed-in account's inference role for this deployment." : '';
+    return { audience, error: Error('Azure denied inference access (HTTP ' + response.status + ') ' + phase + '.' + details + hint) };
+  }
+  return { audience, error: Error('Azure rejected the CLI access token (HTTP 401) ' + phase + '.' + details +
+    ' Run az login for the deployment’s tenant and check the subscription and Responses endpoint.') };
+}
+
 export class AzureFoundry {
   constructor(run = runAzure) { this.run = run; }
   async subscriptions() {
@@ -86,9 +127,9 @@ export class AzureFoundry {
       .map(item => ({ name: item.name, model: item.properties.model?.name }));
   }
   async token(endpoint, subscription, alternate = false) {
-    const host = azureEndpoint(endpoint).hostname;
-    const foundry = host.endsWith('.services.ai.azure.com');
-    const resource = foundry !== alternate ? 'https://ai.azure.com' : 'https://cognitiveservices.azure.com';
+    azureEndpoint(endpoint);
+    // Use the Responses API token audience first, including on the OpenAI v1 host.
+    const resource = alternate ? 'https://cognitiveservices.azure.com' : 'https://ai.azure.com';
     const args = ['account', 'get-access-token', '--resource', resource, '--query', 'accessToken'];
     if (subscription) args.push('--subscription', subscriptionId(subscription));
     const token = await this.run(args);

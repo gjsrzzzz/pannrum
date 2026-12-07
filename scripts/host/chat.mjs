@@ -4,6 +4,7 @@ import { recordedResponse } from '../../src/ai/record-replay.ts';
 import { responseText } from '../../src/ai/response-text.ts';
 import { estimateRequest, providerUsage } from '../../src/ai/tokens.ts';
 import { readStream } from './sse.mjs';
+import { readAzureInferenceFailure } from './azure.mjs';
 import { pictureTools } from '../../src/workshop/prompt-tools.mjs';
 import { simulatedReply } from './simulation.mjs';
 import { findPluginCommand } from '../../src/host/plugin-command.js';
@@ -108,14 +109,19 @@ export class HostChat {
           });
         };
         let response = await send();
-        if (azure && !alternateAudience && response.status === 401) {
-          await response.body?.cancel();
+        const phase = step > 0 ? 'after running plugin tools (round ' + (step + 1) + ')'
+          : tools.length ? 'while requesting a reply with plugin tools' : 'while generating a chat reply';
+        while (azure && (response.status === 401 || response.status === 403)) {
+          if (!alternateAudience && response.status === 401) {
+            await response.body?.cancel();
+          } else {
+            const denial = await readAzureInferenceFailure(response, phase);
+            if (alternateAudience || !denial.audience) throw denial.error;
+          }
           alternateAudience = true;
           azureCredential = undefined;
           response = await send();
         }
-        if (azure && response.status === 401) throw Error('Azure rejected the CLI sign-in. Check the endpoint and sign in to its tenant with az login.');
-        if (azure && response.status === 403) throw Error('Azure denied inference access. Check the signed-in account’s permissions on this Foundry resource or project.');
         if (!response.ok) throw Error(`AI endpoint returned HTTP ${response.status}. No provider error body or credential was logged.`);
         if (response.headers.get('content-type')?.includes('application/json')) {
           const result = await response.json(); if (result.status !== 'completed') throw Error('The AI response did not complete.'); return result;

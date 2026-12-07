@@ -19,6 +19,7 @@ test('Azure CLI connections normalize Foundry endpoints and reject unrelated des
 });
 
 test('Azure CLI discovery filters active resources and deployments and requests a scoped subscription token', async () => {
+  const audiences = [];
   const azure = new AzureFoundry(async args => {
     if (args[1] === 'list') return [
       { id: subscription, name: 'Development', state: 'Enabled', isDefault: true, cloudName: 'AzureCloud' },
@@ -26,7 +27,7 @@ test('Azure CLI discovery filters active resources and deployments and requests 
     ];
     if (args[0] === 'account') {
       assert.deepEqual(args.slice(-2), ['--subscription', subscription]);
-      assert.equal(args[3], 'https://ai.azure.com');
+      audiences.push(args[3]);
       return 'synthetic.azure.token';
     }
     if (args[2] === 'list') return [
@@ -44,7 +45,9 @@ test('Azure CLI discovery filters active resources and deployments and requests 
   const [resource] = await azure.resources(subscription);
   assert.equal(resource.endpoint, endpoint);
   assert.deepEqual(await azure.deployments(subscription, resource.group, resource.name), [{ name: 'my-deployment', model: 'test-model' }]);
+  assert.equal(await azure.token(endpoint, subscription), 'synthetic.azure.token');
   assert.equal(await azure.token(endpoint, subscription, true), 'synthetic.azure.token');
+  assert.deepEqual(audiences, ['https://ai.azure.com', 'https://cognitiveservices.azure.com']);
 });
 
 test('the Foundry picker saves the deployment and subscription without a stored key', { timeout: 30000 }, async t => {

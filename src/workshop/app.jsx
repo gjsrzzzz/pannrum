@@ -11,7 +11,8 @@ import { examples, stock, svgBytes } from './examples.mjs';
 import { arrangeLayers, bounds, fitPicture, guidesFrom, localToWorld, measure, paperSizes, rotateLayers, scaleLayers, selectionProject } from './workspace.mjs';
 import { resizeSelection, rotateSelection, selectionFrame, selectionHandles } from './selection.mjs';
 import { dataUrl, printPage, webPage } from './output.mjs';
-import { CanvasOptions, Choice, ColorPalette, Dialog, EditorMenu, EffectControls, MaskControls, OutputPreview, useDialogFocus } from './panels.jsx';
+import { CanvasOptions, Choice, Dialog, EditorMenu, EffectControls, MaskControls, OutputPreview, useDialogFocus } from './panels.jsx';
+import { ColourChooser, ColourField } from './colours.jsx';
 import { LayerThumbnail, PictureThumbnail } from './thumbnail.jsx';
 import { CommandButton, FlatButton, Ribbon, RibbonIcon, ToolbarButton } from './ribbon.jsx';
 import { applyPreset, applyScheme, presets } from './presets.mjs';
@@ -28,6 +29,7 @@ const canvasToolIcons = { Move: 'pointer', Region: 'region', Pan: 'pan', Brush: 
   Curve: 'curve', Freeform: 'freeform', Arrow: 'arrow', Rectangle: 'rectangle', Ellipse: 'ellipse', Nodes: 'nodes' };
 const dragShapes = Object.fromEntries(kinds.filter(kind => kind !== Kind.Arrow).map(kind => [kindNames[kind], kind]));
 const drawingTools = ['Move', 'Brush', 'Region', 'Pan', 'Line', 'Curve', 'Freeform', 'Arrow', 'Rectangle', 'Ellipse'];
+const narrowPanels = '(max-width: 810px)';
 const freshHistory = source => {
   const project = parseProject(source);
   return { current: { project: { ...project, Layers: objectOrder(project).map(index => project.Layers[index]) },
@@ -120,7 +122,7 @@ function FileDialog({ mode, project, filename, close, apply, busy, hasSelection,
         <div className="button-wrap"><Property label="Lock proportions" type="checkbox" value={lock} onChange={setLock} />
           <FlatButton icon="rotate" onClick={() => { setWidth(height); setHeight(width); }}>Swap orientation</FlatButton>
           <FlatButton icon="undo" onClick={() => { setWidth(project.Width); setHeight(project.Height); setUnits(project.Units); setDpi(project.Resolution); setLeft(0); setTop(0); }}>Reset</FlatButton></div>
-        <Property label="Background (hex)" value={background} onChange={setBackground} required maxLength={9} />
+        <ColourField label="Background colour" value={background} onChange={setBackground} />
       </> : <>
         <Property label="File name" value={name} onChange={setName} required maxLength={120} />
         {exporting && <>
@@ -178,7 +180,12 @@ function Workshop() {
   const [canFullscreen, setCanFullscreen] = useState(false);
   const [tool, setTool] = useState('Move');
   const [pen, setPen] = useState({ color: '#26726D', width: 8, style: 'plain', opacity: 1, source: 'Compass' });
-  const [panel, setPanel] = useState('Layers');
+  const [narrow, setNarrow] = useState(() => matchMedia(narrowPanels).matches);
+  const [narrowPanel, setNarrowPanel] = useState(null);
+  const [widePanels, setWidePanels] = useState({ Layers: true, Properties: true });
+  const layersVisible = narrow ? narrowPanel === 'Layers' : widePanels.Layers;
+  const propertiesVisible = narrow ? narrowPanel === 'Properties' : widePanels.Properties;
+  const panelsId = useId();
   const [panelRequest, setPanelRequest] = useState(null);
   const [catalog, setCatalog] = useState(null);
   const [exportPreset, setExportPreset] = useState(null);
@@ -189,7 +196,10 @@ function Workshop() {
   const [helpText, setHelpText] = useState('');
   const [backgroundHandles, setBackgroundHandles] = useState(false);
   const [navigator, setNavigator] = useState(false);
-  const [ribbonCollapsed, setRibbonCollapsed] = useState(!defaults.ShowTools);
+  const [inlineRibbonCollapsed, setInlineRibbonCollapsed] = useState(true);
+  const [fullscreenRibbonCollapsed, setFullscreenRibbonCollapsed] = useState(!defaults.ShowTools);
+  const ribbonCollapsed = mode === 'fullscreen' ? fullscreenRibbonCollapsed : inlineRibbonCollapsed;
+  const setRibbonCollapsed = mode === 'fullscreen' ? setFullscreenRibbonCollapsed : setInlineRibbonCollapsed;
   const [quickAccessVisible, setQuickAccessVisible] = useState(true);
   const [solidPalette, setSolidPalette] = useState(false);
   const copiedFormat = useRef(null);
@@ -213,8 +223,6 @@ function Workshop() {
   const [effectPreview, setEffectPreview] = useState(null);
   const [output, setOutput] = useState(null);
   const [print, setPrint] = useState({ orientation: 'portrait', copies: 1, columns: 1, scale: 100, marks: false, position: 'center' });
-  const [propertiesVisible, setPropertiesVisible] = useState(true);
-  const [layersVisible, setLayersVisible] = useState(true);
   const [relative, setRelative] = useState('canvas');
   const [mask, setMask] = useState({ type: 'ellipse', action: 'keep', angle: 0, softness: 0, target: 'copy', combine: true });
   const [repair, setRepair] = useState({ mode: 'erase', radius: .08, strength: 1, tolerance: 40, global: false, invert: false });
@@ -676,7 +684,6 @@ function Workshop() {
   }
   function openExample(item) {
     replace(item.create(), item.id);
-    setPanel('Layers');
     setStatus('Opened ' + item.name + '.');
   }
   function fitContent(onlySelection) {
@@ -749,7 +756,7 @@ function Workshop() {
           Units: revised.Units, Resolution: revised.Resolution, HighContrast: draft.HighContrast, ShowTools: draft.ShowTools,
           Quality: clamp(Number(draft.Quality) || .92, .1, 1) };
         setDefaults(next);
-        if (next.ShowTools !== defaults.ShowTools) setRibbonCollapsed(!next.ShowTools);
+        setFullscreenRibbonCollapsed(!next.ShowTools);
         try { localStorage.setItem('canvas-workshop-defaults', JSON.stringify(next)); } catch {}
       } else if (dialog === 'Picture properties') {
         const entries = custom.split('\n').filter(line => line.trim()).map(line => {
@@ -857,7 +864,8 @@ function Workshop() {
       const x = Math.floor((at.X + origin.X) * canvas.current.width / layoutWidth);
       const y = Math.floor((at.Y + origin.Y) * canvas.current.height / layoutHeight);
       const pixel = canvas.current.getContext('2d').getImageData(x, y, 1, 1).data;
-      const hex = '#' + Array.from(pixel.slice(0, 3), value => value.toString(16).padStart(2, '0')).join('');
+      const bytes = Array.from(pixel, value => value.toString(16).padStart(2, '0'));
+      const hex = '#' + (pixel[3] === 255 ? '' : bytes[3]) + bytes.slice(0, 3).join('');
       setSampleColor(hex); setTool('Move'); setDialog('Palette'); return;
     }
     if (tool === 'Repair' && repair.mode === 'clone' && (event.altKey || !cloneSource)) {
@@ -1051,6 +1059,7 @@ function Workshop() {
         if (app.getHostVersion()?.name === 'Pannrum' && name === 'pannrum_save_workspace') {
           return { content: [], structuredContent: {
             activeIndex: documents.findIndex(document => document.id === active.id),
+            fullscreenRibbonCollapsed,
             documents: documents.map(({ name, saved, history }) => ({
               name, ...history.current, unsaved: saved !== history.current.project
             }))
@@ -1077,6 +1086,8 @@ function Workshop() {
           flushSync(() => {
             setDocuments(restored);
             setExpandedLayers(new Map());
+            if (typeof snapshot.fullscreenRibbonCollapsed === 'boolean')
+              setFullscreenRibbonCollapsed(snapshot.fullscreenRibbonCollapsed);
             nextId.current = restored.length;
             activate(snapshot.activeIndex);
           });
@@ -1125,12 +1136,19 @@ function Workshop() {
     return () => { app.close().catch(() => {}); };
   }, []);
   useEffect(() => {
-    if (!connected || !app.getHostCapabilities()?.updateModelContext) return;
-    // Keep file names, imported media and layer contents within the card.
+    if (!connected || app.getHostVersion()?.name !== 'Pannrum' || !app.getHostCapabilities()?.updateModelContext) return;
+    // The standalone Pannrum host uses this selection summary in its local chat.
     app.updateModelContext({ content: [{ type: 'text',
       text: JSON.stringify({ app: 'canvas-workshop', width: project.Width, height: project.Height,
         layerCount: layers.length, selectedType: layer ? kindNames[layer.Kind] : null }) }] }).catch(() => {});
   }, [connected, project.Width, project.Height, layers.length, layer?.Kind]);
+  useEffect(() => {
+    if (!connected || !app.getHostCapabilities()?.experimental?.['openai/modelContext']) return;
+    app.updateModelContext({ content: [{ type: 'text', annotations: { audience: ['assistant'] }, text:
+      `Canvas Workshop is open ${mode === 'fullscreen' ? 'in full screen' : 'inline'}. ` +
+      'For drawing requests in this canvas, use Pannrum create_picture to compose editable shapes and text. Use image generation when explicitly requested.'
+    }] }).catch(() => {});
+  }, [connected, mode]);
   useEffect(() => {
     if (!connected || mode === 'fullscreen') return;
     const observer = new ResizeObserver(() => {
@@ -1177,13 +1195,40 @@ function Workshop() {
     layoutWidth, layoutHeight, origin.X, origin.Y, grid, gridSize, showGuides, play, time, effectPreview, layer, cloneSource,
     repair.mode, repair.radius, backgroundHandles, tool === 'Repair' ? cursor : null]);
   useEffect(() => {
+    const query = matchMedia(narrowPanels);
+    function onWidthChange() { setNarrow(query.matches); }
+    query.addEventListener('change', onWidthChange);
+    onWidthChange();
+    return () => query.removeEventListener('change', onWidthChange);
+  }, []);
+  useEffect(() => {
     const panel = root.current.querySelector('.layers-panel');
     const focused = panel?.querySelector('.layer-list:not([hidden]) [aria-pressed=true]');
     if (!focused || !panel.clientHeight) return;
     const item = focused.getBoundingClientRect(), visible = panel.getBoundingClientRect();
     if (item.top < visible.top) panel.scrollTop += item.top - visible.top;
     if (item.bottom > visible.bottom) panel.scrollTop += item.bottom - visible.bottom;
-  }, [selected, layers, panel]);
+  }, [selected, layers, layersVisible]);
+
+  function openPanel(name, open) {
+    if (narrow) setNarrowPanel(current => open ? name : current === name ? null : current);
+    else setWidePanels(current => ({ ...current, [name]: open }));
+  }
+  function focusPanelToggle(name) {
+    requestAnimationFrame(() => [...(root.current?.querySelectorAll('[data-panel-toggle]') ?? [])]
+      .find(button => button.dataset.panelToggle === name && button.offsetParent)?.focus());
+  }
+  function panelToggle(name) {
+    const left = name === 'Layers';
+    const expanded = left ? layersVisible : propertiesVisible;
+    const label = (expanded ? 'Collapse ' : 'Expand ') + name + ' panel';
+    const icon = narrow ? (left ? 'arrange' : 'settings') : (left === expanded ? 'chevronLeft' : 'chevronRight');
+    return <FlatButton className="panel-toggle" data-panel-toggle={name} icon={icon} aria-label={label} title={label}
+      aria-controls={panelsId + name} aria-expanded={expanded} onClick={() => {
+        openPanel(name, !expanded);
+        if (!narrow) focusPanelToggle(name);
+      }}>{narrow ? name : null}</FlatButton>;
+  }
 
   function keyboard(event) {
     if (event.defaultPrevented) return;
@@ -1208,15 +1253,18 @@ function Workshop() {
     if (inField && event.key !== 'F6') return;
     if (!(event.ctrlKey || event.metaKey)) {
       if (event.key === 'Delete') removeLayer();
-      if (event.key === 'F2') { event.preventDefault(); setPropertiesVisible(value => !value); }
-      if (event.key === 'F3') { event.preventDefault(); setLayersVisible(value => !value); }
+      if (event.key === 'F2') { event.preventDefault(); openPanel('Properties', !propertiesVisible); }
+      if (event.key === 'F3') { event.preventDefault(); openPanel('Layers', !layersVisible); }
       if (event.key === 'F6' || event.key === 'F9') {
         event.preventDefault();
         const regions = [root.current.querySelector('[role=tab][tabindex="0"]'), canvas.current,
           root.current.querySelector('.layers-panel button'), root.current.querySelector('.properties-panel input'),
+          ...root.current.querySelectorAll('.panel-rail button, .panel-tabs button'),
           root.current.querySelector('.statusbar input')].filter(item => item?.offsetParent);
-        if (event.key === 'F9') root.current.querySelector('.layers-panel button')?.focus();
-        else {
+        if (event.key === 'F9') {
+          openPanel('Layers', true);
+          requestAnimationFrame(() => root.current?.querySelector('.layers-panel button')?.focus());
+        } else {
           const current = regions.findIndex(item => item === event.target || item.closest('[role=tablist], aside, footer')?.contains(event.target));
           regions[(current + (event.shiftKey ? -1 : 1) + regions.length) % regions.length]?.focus();
         }
@@ -1255,6 +1303,7 @@ function Workshop() {
     setEffectPreview(null);
     setStatus(({ Move: 'Drag a layer to move it.', Pan: 'Drag to pan the workspace.', Nodes: 'Drag a node to move it, click to add one, or Alt-click to remove one.',
       Mask: 'Draw the mask on the selected image.', Repair: 'Paint the affected area. For clone, click the source first.',
+      Sample: 'Click the canvas to sample a colour.',
       Region: 'Drag a region to select objects. Hold Shift to add to the selection.' })[name] || 'Drag on the canvas to draw.');
   }
   function stepZoom(amount) {
@@ -1263,8 +1312,7 @@ function Workshop() {
     setZoom(clamp(target, 1, 200) / 100);
   }
   function showInspector(section, focusLabel, effect) {
-    setPropertiesVisible(true);
-    setPanel('Properties');
+    openPanel('Properties', true);
     setPanelRequest({ section, focusLabel, effect });
   }
   useLayoutEffect(() => {
@@ -1274,8 +1322,9 @@ function Workshop() {
     if (details) {
       if (details.tagName === 'DETAILS') details.open = true;
       details.scrollIntoView({ block: 'nearest' });
-      const field = panelRequest.focusLabel && [...details.querySelectorAll('label')]
-        .find(label => label.firstChild?.textContent.trim() === panelRequest.focusLabel)?.querySelector('input,select');
+      const target = panelRequest.focusLabel ? [...details.querySelectorAll('label, button[aria-label]')]
+        .find(item => (item.getAttribute('aria-label') ?? item.firstChild?.textContent.trim()) === panelRequest.focusLabel) : null;
+      const field = target?.tagName === 'BUTTON' ? target : target?.querySelector('input,select');
       (field || details.querySelector('summary,input'))?.focus({ preventScroll: true });
     }
   }, [panelRequest]);
@@ -1332,7 +1381,7 @@ function Workshop() {
       command('Solid Color', 'fill', () => { setSolidPalette(true); beginDialog('Palette'); }, needsFill), gallery('Color Scheme', 'palette', needsFill),
       command('Picture', 'retouch', () => fillInput.current.click(), needsFill), gallery('Texture', 'texture', needsFill),
       gallery('Theme Texture', 'templates', needsFill), gallery('Artistic Fill', 'brush', needsFill),
-      gallery('Designer Gradient', 'effects', needsFill), inspect('Two-Color Gradient', 'gradient', 'appearance', needsFill, 'Second colour (hex)')
+      gallery('Designer Gradient', 'effects', needsFill), inspect('Two-Color Gradient', 'gradient', 'appearance', needsFill, 'Second colour')
     ] },
     { id: 'edge', label: 'Edge', actions: [
       gallery('Plain Edge', 'outline'), gallery('Artistic Edges', 'brush'), gallery('Picture Edges', 'retouch'),
@@ -1439,8 +1488,8 @@ function Workshop() {
       command('Pan and Zoom', 'search', () => { setNavigator(value => !value); setScratch(true); setEditorTool('Pan'); }),
       command(scratch ? 'Hide scratch area' : 'Show scratch area', 'crop', () => setScratch(value => !value)),
       command(rulers ? 'Hide rulers' : 'Show rulers', 'resize', () => setRulers(value => !value)),
-      command(layersVisible ? 'Hide Layers' : 'Show Layers', 'gallery', () => setLayersVisible(value => !value)),
-      command(propertiesVisible ? 'Hide properties' : 'Show properties', 'settings', () => setPropertiesVisible(value => !value)),
+      command(layersVisible ? 'Hide Layers' : 'Show Layers', 'gallery', () => openPanel('Layers', !layersVisible)),
+      command(propertiesVisible ? 'Hide properties' : 'Show properties', 'settings', () => openPanel('Properties', !propertiesVisible)),
       command(snap ? 'Disable Snap to Grid' : 'Enable Snap to Grid', 'texture', () => setSnap(value => !value)),
       command(play ? 'Pause animation' : 'Play animation', 'motion', () => setPlay(value => !value)),
       dialogCommand('Background and guides', 'settings'), dialogCommand('Ribbon settings', 'settings'),
@@ -1470,8 +1519,7 @@ function Workshop() {
     ? { ...item, Typography: { ...item.Typography, ...changes } } : item);
 
   const penControls = <div className="pen">
-        <input aria-label="Brush colour" type="color" value={pen.color.length === 7 ? pen.color : '#' + pen.color.slice(3)}
-          onChange={e => setPen({ ...pen, color: e.target.value })} />
+        <ColourField label="Brush colour" value={pen.color} compact onChange={color => setPen(value => ({ ...value, color }))} />
         <input aria-label="Brush width" type="number" min="1" max="200" value={pen.width}
           onChange={e => setPen({ ...pen, width: clamp(Number(e.target.value), 1, 200) })} />
         <select aria-label="Drawing brush" value={pen.style} onChange={e => setPen({ ...pen, style: e.target.value })}>
@@ -1508,8 +1556,6 @@ function Workshop() {
   const withCaption = (item, caption) => ({ ...item, caption });
   const iconOnly = item => withCaption(item, '');
   const quick = [
-    dialogCommand('New', 'file', 'New canvas'), { ...openFile, label: 'Open' },
-    dialogCommand('Save', 'save', 'Save project'), { ...exportImageCommand, label: 'Export' },
     { ...commands.Edit[0], label: 'Undo' }, { ...commands.Edit[1], label: 'Redo' }
   ];
   const fileGroups = [
@@ -1631,7 +1677,7 @@ function Workshop() {
         else setStatus('The folder has no supported pictures.');
       }} />
     </header>
-    <Ribbon tabs={tabs} file={fileGroups} collapsed={ribbonCollapsed} setCollapsed={setRibbonCollapsed} disabled={busy} />
+    <Ribbon tabs={tabs} file={fileGroups} displayMode={mode} collapsed={ribbonCollapsed} setCollapsed={setRibbonCollapsed} disabled={busy} />
     {navigator && <div className="navigator" role="group" aria-label="Pan and zoom navigator">
         <button type="button" className="navigator-preview" aria-label="Center on artwork" onClick={event => {
           const pane = stage.current, artwork = canvas.current.getBoundingClientRect(), view = pane.getBoundingClientRect();
@@ -1648,17 +1694,21 @@ function Workshop() {
         <FlatButton icon="region" onClick={() => zoomTo(true)} disabled={!selection.length}>Fit selection</FlatButton>
         <ToolbarButton command={command('Close navigator', 'close', () => setNavigator(false))} />
       </div>}
-    <nav className="document-tabs" aria-label="Open pictures">
+    {documents.length > 1 && <nav className="document-tabs" aria-label="Open pictures">
       {documents.map(item => <button key={item.id} aria-current={item.id === active.id ? 'page' : undefined}
         title={item.saved !== item.history.current.project ? 'Unsaved changes' : item.name}
         disabled={busy} onClick={() => activate(item.id)}><PictureThumbnail project={item.history.current.project} />
           {item.name}{item.saved !== item.history.current.project ? ' •' : ''}</button>)}
-    </nav>
-    <div className="editor" data-panel={panel} data-hide-layers={!layersVisible} data-hide-properties={!propertiesVisible}>
-      <aside className="layers-panel" aria-label="Layers" hidden={!layersVisible}>
+    </nav>}
+    <div className="editor" data-hide-layers={!layersVisible} data-hide-properties={!propertiesVisible}>
+      {!narrow && !layersVisible && <div className="panel-rail layers-rail">{panelToggle('Layers')}</div>}
+      <aside id={panelsId + 'Layers'} className="layers-panel" aria-label="Layers" hidden={!layersVisible}>
         <div className="panel-head"><h2>Layers</h2>
-          <ToolbarButton command={command('New Layer', 'add', () => nameLayer(),
-            project.NamedLayers.length >= maxNamedLayers ? 'This picture has reached its layer limit.' : '')} disabled={busy} />
+          <div className="panel-head-actions">
+            <ToolbarButton command={command('New Layer', 'add', () => nameLayer(),
+              project.NamedLayers.length >= maxNamedLayers ? 'This picture has reached its layer limit.' : '')} disabled={busy} />
+            {!narrow && panelToggle('Layers')}
+          </div>
         </div>
         <div className="add-tools" role="group" aria-label="Add artwork">
           <ToolbarButton command={command('Add photo', 'addPhoto', () => photoInput.current.click(), layerLimit)} disabled={busy} />
@@ -1769,8 +1819,9 @@ function Workshop() {
             onPointerUp={e => end(e)} onPointerCancel={e => end(e, true)} onLostPointerCapture={e => end(e, true)} />
         </div></div>
       </section>
-      <aside className="properties-panel" aria-label="Object properties" hidden={!propertiesVisible}>
-        <div className="panel-head"><h2>Object properties</h2></div>
+      {!narrow && !propertiesVisible && <div className="panel-rail properties-rail">{panelToggle('Properties')}</div>}
+      <aside id={panelsId + 'Properties'} className="properties-panel" aria-label="Object properties" hidden={!propertiesVisible}>
+        <div className="panel-head"><h2>Object properties</h2>{!narrow && panelToggle('Properties')}</div>
         <Inspector key={active.id + '/' + selected + '/' + inspectorRevision} layer={layer} apply={changeLayer} cutout={changeCutout} tracing={tool === 'Trace'}
           advanced={layer && <>
             <div className="button-wrap"><ToolbarButton command={command('Palette', 'palette', () => { setSolidPalette(false); beginDialog('Palette'); })} />
@@ -1795,10 +1846,9 @@ function Workshop() {
                 { ...layer, Photo: { ...layer.Photo, Repairs: what === 'all' ? [] : layer.Photo.Repairs.slice(0, -1) } })} />}
           </>} />
       </aside>
-      <div className="panel-tabs" role="group" aria-label="Editor panels">
-        {['Layers', 'Properties'].map(name => <FlatButton key={name} icon={name === 'Layers' ? 'arrange' : 'settings'} aria-pressed={panel === name}
-          onClick={() => setPanel(name)}>{name}</FlatButton>)}
-      </div>
+      {narrow && <div className="panel-tabs" role="group" aria-label="Editor panels">
+        {panelToggle('Layers')}{panelToggle('Properties')}
+      </div>}
     </div>
     <footer className="statusbar" aria-label="Drawing status">
       <div className="drawing-metrics">
@@ -1911,10 +1961,11 @@ function Workshop() {
       </form>
     </Dialog>}
     {['Preferences','Background and guides','Picture properties'].includes(dialog) && <CanvasOptions key={dialog}
-      mode={dialog} project={project} defaults={defaults} close={closeDialog} save={saveOptions} fit={fitContent}
+      mode={dialog} project={project} defaults={{ ...defaults, ShowTools: !fullscreenRibbonCollapsed }} close={closeDialog} save={saveOptions} fit={fitContent}
       showGrid={grid} setGrid={setGrid} snap={snap} setSnap={setSnap} gridSize={gridSize} setGridSize={setGridSize} />}
-    {dialog === 'Palette' && <ColorPalette value={sampleColor || (layer?.Color || pen.color).replace(/^#(..)(......)$/, '#$2')}
-      close={closeDialog} sample={() => { closeDialog(); setEditorTool('Sample'); }} apply={color => {
+    {dialog === 'Palette' && <ColourChooser value={sampleColor || layer?.Color || pen.color}
+      close={() => { setSampleColor(''); setSolidPalette(false); closeDialog(); }}
+      sample={() => { closeDialog(); setEditorTool('Sample'); }} apply={color => {
         setPen(value => ({ ...value, color }));
         if (layer && layer.Kind !== Kind.Image) changeLayer(solidPalette ?
           { ...layer, Color: color, Appearance: { ...layer.Appearance, GradientColor: null, GradientMiddle: null,

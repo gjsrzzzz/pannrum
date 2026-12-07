@@ -55,6 +55,7 @@ const artwork = {
   nodes: ['M6 17c3-7 7-3 12-10m-11 9 3-7m6-1-3 6', 'M4 17h3v3H4zm13-13h3v3h-3z'],
   more: ['M4 7h16M4 12h16M4 17h16', 'M8 5v4m7 1v4m-4 1v4'],
   chevronRight: ['m9 5 7 7-7 7', 'M9 5h.1'],
+  chevronLeft: ['m15 5-7 7 7 7', 'M15 5h.1'],
   chevronUp: ['m5 15 7-7 7 7', 'M5 15h.1'],
   back: ['M20 12H4', 'm10 6-6 6 6 6'],
   chevronDown: ['m5 9 7 7 7-7', 'M5 9h.1'],
@@ -120,7 +121,7 @@ export function ToolbarButton({ command, pressed, disabled }) {
     title={unavailable || label} disabled={disabled || Boolean(unavailable)} onClick={run} />;
 }
 
-export function Ribbon({ tabs, file, collapsed, setCollapsed, disabled }) {
+export function Ribbon({ tabs, file, displayMode, collapsed, setCollapsed, disabled }) {
   const [active, setActive] = useState('home');
   const [temporary, setTemporary] = useState(false);
   const [fileOpen, setFileOpen] = useState(false);
@@ -148,6 +149,11 @@ export function Ribbon({ tabs, file, collapsed, setCollapsed, disabled }) {
   useEffect(() => {
     if (!collapsed) setTemporary(false);
   }, [collapsed]);
+
+  useEffect(() => {
+    setTemporary(false);
+    setFileOpen(false);
+  }, [displayMode]);
 
   function choose(key) {
     if (key === 'file') {

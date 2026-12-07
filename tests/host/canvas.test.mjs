@@ -7,9 +7,21 @@ import { chromium } from 'playwright-core';
 import { harness } from './harness.mjs';
 import { blank, Kind, makeLayer, parseProject } from '../../src/workshop/model.mjs';
 
+async function showLayersPanel(card) {
+  const expandPanel = card.getByRole('button', { name: 'Expand Layers panel', exact: true });
+  if (await expandPanel.isVisible()) await expandPanel.click();
+}
+
 async function expandLayer(card, name) {
+  await showLayersPanel(card);
   await card.getByRole('region', { name: 'Layer ' + name, exact: true })
     .getByRole('button', { name: /^Expand /, expanded: false }).click();
+}
+
+async function fileCommand(card, name) {
+  const ribbon = card.getByRole('region', { name: 'Editing ribbon' });
+  await ribbon.getByRole('tab', { name: 'File', exact: true }).click();
+  await ribbon.getByRole('button', { name, exact: true }).click();
 }
 
 test('the bundled plugin exposes the fingerprinted Canvas Workshop', async t => {
@@ -32,10 +44,12 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   await card.getByRole('heading', { name: 'Canvas Workshop' }).waitFor();
   assert.match(await card.locator('html').getAttribute('data-card-revision'), /^[a-f0-9]{16}$/);
   const tabs = card.getByRole('navigation', { name: 'Open pictures' });
-  await tabs.getByRole('button', { name: 'untitled', exact: true }).waitFor();
+  const documentName = card.locator('.document-name');
+  assert.equal(await documentName.textContent(), 'untitled');
   assert.equal(await card.locator('.layer-list button').count(), 0);
-  assert.equal(await tabs.getByRole('button').count(), 1);
+  assert.equal(await tabs.count(), 0);
   const add = card.getByRole('group', { name: 'Add artwork' });
+  await showLayersPanel(card);
   for (const name of ['Add photo', 'Add text', 'Add shape', 'Stock artwork']) {
     const control = add.getByRole('button', { name, exact: true });
     assert.equal((await control.textContent()).trim(), '');
@@ -43,13 +57,36 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   }
   const ribbon = card.getByRole('region', { name: 'Editing ribbon' });
   const tab = name => ribbon.getByRole('tab', { name, exact: true });
+  const quickAccess = card.getByRole('toolbar', { name: 'Quick access' });
+  assert.deepEqual(await quickAccess.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))), ['Undo', 'Redo']);
+  const expandRibbon = ribbon.getByRole('button', { name: 'Expand ribbon', exact: true });
+  const collapseRibbon = ribbon.getByRole('button', { name: 'Collapse ribbon', exact: true });
+  await expandRibbon.waitFor();
+  assert.equal(await ribbon.getByRole('tabpanel', { name: 'Home', exact: true }).isVisible(), false);
+  async function openExample(name) {
+    await tab('File').click();
+    await ribbon.getByRole('button', { name: 'Open Examples', exact: true }).click();
+    await card.getByRole('dialog', { name: 'Open Examples' }).getByRole('button', { name, exact: true }).click();
+  }
+  await openExample('After the Rain');
+  assert.equal(await documentName.textContent(), 'after-the-rain');
+  assert.equal(await tabs.count(), 0);
+  await openExample('Coastal Field Day');
+  await tabs.getByRole('button', { name: 'after-the-rain', exact: true }).click();
+  assert.equal(await documentName.textContent(), 'after-the-rain');
+  await tabs.getByRole('button', { name: 'coastal-field-day', exact: true }).click();
   await tab('File').click();
-  await ribbon.getByRole('button', { name: 'Open Examples', exact: true }).click();
-  await card.getByRole('dialog', { name: 'Open Examples' }).getByRole('button', { name: 'After the Rain', exact: true }).click();
-  await tabs.getByRole('button', { name: 'after-the-rain', exact: true }).waitFor();
-  assert.equal(await tabs.getByRole('button').count(), 1);
+  await ribbon.getByRole('button', { name: 'Close picture', exact: true }).click();
+  await tabs.waitFor({ state: 'hidden' });
+  assert.equal(await documentName.textContent(), 'after-the-rain');
   await card.getByRole('button', { name: 'Full screen' }).click();
   await card.getByRole('button', { name: 'Exit full screen' }).waitFor();
+  await collapseRibbon.click();
+  await card.getByRole('button', { name: 'Exit full screen' }).click();
+  await expandRibbon.waitFor();
+  await card.getByRole('button', { name: 'Full screen' }).click();
+  await card.getByRole('button', { name: 'Exit full screen' }).waitFor();
+  await expandRibbon.click();
   assert.equal(await page.getByRole('log').isVisible(), true);
   await page.getByRole('button', { name: 'Full view', exact: true }).click();
   await page.locator('body[data-workspace-view=full]').waitFor();
@@ -119,7 +156,7 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   await dialog.getByRole('button', { name: 'Apply' }).click();
   await card.locator('.drawing-metrics button').getByText('960 × 700 px', { exact: true }).waitFor();
   if (downloads) {
-    await card.getByRole('button', { name: 'Save', exact: true }).click();
+    await fileCommand(card, 'Save As');
     const pending = page.waitForEvent('download');
     await dialog.getByRole('button', { name: 'Save' }).click();
     const file = await pending;
@@ -129,11 +166,13 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
     assert.equal(project.Layers.length, 10);
     assert.equal(project.Layers[0].X, 20);
     assert.equal(project.Layers.at(-2).Name, 'North star');
-    await card.getByLabel('Open artwork').setInputFiles({ name: file.suggestedFilename(), mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)) });
+    const choosing = page.waitForEvent('filechooser');
+    await fileCommand(card, 'Open file');
+    await (await choosing).setFiles({ name: file.suggestedFilename(), mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)) });
     await card.getByText('Opened after-the-rain.canvaswork.').waitFor();
     const exported = {};
     for (const [format, extension, magic] of [['PNG', 'png', '89504e47'], ['JPEG', 'jpg', 'ffd8'], ['BMP', 'bmp', '424d'], ['TIFF', 'tiff', '49492a00']]) {
-      await card.getByRole('button', { name: 'Export', exact: true }).click();
+      await fileCommand(card, 'Export image');
       await dialog.getByLabel('Format').selectOption({ label: format });
       const pending = page.waitForEvent('download');
       await dialog.getByRole('button', { name: 'Export' }).click();
@@ -156,6 +195,7 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   await page.locator('body[data-workspace-view=side]').waitFor();
   await card.getByRole('button', { name: 'Exit full screen' }).click();
   await card.getByRole('button', { name: 'Full screen' }).waitFor();
+  await expandRibbon.waitFor();
   await card.locator('.drawing-metrics button').getByText('960 × 700 px', { exact: true }).waitFor();
 }
 
@@ -189,10 +229,14 @@ async function exercisePluginClose(page) {
   await page.getByRole('button', { name: 'Exit full view' }).click();
   await page.locator('body[data-workspace-view=side]').waitFor();
   assert.equal(await page.getByRole('log').isVisible(), true);
+  await card.getByRole('button', { name: 'Collapse ribbon', exact: true }).click();
   await card.getByRole('button', { name: 'Close Canvas Workshop', exact: true }).click();
   await page.locator('#workspace').waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: 'Canvas Workshop', exact: true }).click();
   await card.locator('.drawing-metrics button').getByText('960 × 700 px', { exact: true }).waitFor();
+  await card.getByRole('button', { name: 'Full screen', exact: true }).click();
+  await card.getByRole('button', { name: 'Exit full screen', exact: true }).waitFor();
+  await card.getByRole('button', { name: 'Expand ribbon', exact: true }).waitFor();
   await card.getByRole('button', { name: 'Close Canvas Workshop', exact: true }).click();
   await page.locator('#workspace').waitFor({ state: 'hidden' });
 }
@@ -327,12 +371,12 @@ test('a new chat clears the canvas while the earlier chat keeps its in-flight ed
     await page.getByRole('group', { name: 'Chats', exact: true }).getByRole('button', { name: 'New chat', exact: true }).click();
     await page.locator('#history').getByRole('button', { name: 'New chat', exact: true }).waitFor();
     await page.getByRole('heading', { name: 'Your local workspace' }).waitFor();
-    await page.getByRole('heading', { name: 'Open a plugin' }).waitFor();
+    await page.locator('#workspace').waitFor({ state: 'hidden' });
     assert.equal(await page.locator('#app-container iframe:visible').count(), 0);
   } finally { resume.resolve(); }
   await page.waitForFunction(() => !document.getElementById('plugins-button').disabled);
   assert.equal(await page.getByRole('log').getByText(edit, { exact: true }).count(), 0);
-  await page.getByRole('heading', { name: 'Open a plugin' }).waitFor();
+  await page.locator('#workspace').waitFor({ state: 'hidden' });
   const { value: stored } = await h.call('/api/host/history/workspace?id=' + id);
   assert.equal(stored.active, 'canvas-workshop');
   assert.ok(stored.apps.find(([plugin]) => plugin === 'canvas-workshop')[1].snapshot);
@@ -415,6 +459,7 @@ test('wedding cake chat prompts create sensible layers, reorganize them and supp
   const plate = { name: 'Plate rim Ellipse', exact: true };
   const cake = { name: 'Cake base icing Rectangle', exact: true };
   const rose = { name: 'Rose Ellipse', exact: true };
+  await showLayersPanel(card);
   await layer('Plate').getByRole('button', { name: /^Expand Plate/, expanded: false }).waitFor();
   assert.equal(await layer('Plate').getByRole('button', plate).count(), 0);
   for (const name of ['Plate', 'Cake', 'Decorations']) await expandLayer(card, name);
@@ -464,11 +509,13 @@ test('the object list and transform cursors keep overlapping objects independent
   await page.getByRole('button', { name: 'Canvas Workshop' }).click();
   const card = page.frameLocator('#app-container iframe');
   await card.getByRole('button', { name: 'Full screen', exact: true }).click();
+  await page.getByRole('button', { name: 'Full view', exact: true }).click();
+  await page.getByRole('button', { name: 'Minimize composer', exact: true }).click();
   const back = makeLayer(Kind.Rectangle, { Name: 'Back', X: 140, Y: 150, Width: 210, Height: 160 });
   const front = makeLayer(Kind.Rectangle, { Name: 'Front', X: 250, Y: 180, Width: 140, Height: 100, Color: '#EC9355' });
   await card.getByLabel('Open artwork', { exact: true }).setInputFiles({ name: 'overlap.canvaswork', mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify({ ...blank(560, 420), Layers: [back, front] })) });
-  await card.getByRole('button', { name: 'overlap', exact: true }).waitFor();
+  await card.locator('.document-name').filter({ hasText: /^overlap$/ }).waitFor();
   await expandLayer(card, 'Layer 1');
   const list = card.getByRole('list', { name: 'Object stacking order' });
   const rear = list.getByRole('button', { name: 'Back Rectangle', exact: true });
@@ -554,7 +601,8 @@ test('named layers preserve stacking, visibility and locks across save and reope
     ]
   })) });
   const base = card.getByRole('region', { name: 'Layer Layer 1', exact: true });
-  await card.getByRole('button', { name: 'old-picture', exact: true }).waitFor();
+  await card.locator('.document-name').filter({ hasText: /^old-picture$/ }).waitFor();
+  await showLayersPanel(card);
   const expand = base.getByRole('button', { name: /^Expand Layer 1/, expanded: false });
   await expand.waitFor();
   await base.getByRole('button', { name: 'Layer 1', exact: true }).click();
@@ -627,9 +675,8 @@ test('named layers preserve stacking, visibility and locks across save and reope
   const fileMenu = card.getByRole('region', { name: 'Editing ribbon' });
   await fileMenu.getByRole('tab', { name: 'File', exact: true }).click();
   assert.equal(await fileMenu.getByRole('button', { name: /scan/i }).count(), 0);
-  await fileMenu.getByRole('tab', { name: 'File', exact: true }).press('Escape');
-  await card.getByRole('button', { name: 'Save', exact: true }).click();
-  const save = card.getByRole('dialog', { name: 'Save project' });
+  await fileMenu.getByRole('button', { name: 'Save As', exact: true }).click();
+  const save = card.getByRole('dialog', { name: 'Save As' });
   await save.getByLabel('File name').fill('named-layers');
   const pending = page.waitForEvent('download');
   await save.getByRole('button', { name: 'Save', exact: true }).click();
@@ -645,7 +692,7 @@ test('named layers preserve stacking, visibility and locks across save and reope
   await paper.getByRole('button', { name: 'Show Paper', exact: true }).waitFor();
   assert.equal(await artwork.getByRole('button', { name: /^Expand Artwork/, expanded: false }).count(), 1);
   assert.equal(await paper.getByRole('button', { name: /^Expand Paper/, expanded: false }).count(), 1);
-  await card.getByRole('button', { name: 'Export', exact: true }).click();
+  await fileCommand(card, 'Export image');
   const exportDialog = card.getByRole('dialog', { name: 'Export image', exact: true });
   const exporting = page.waitForEvent('download');
   await exportDialog.getByRole('button', { name: 'Export', exact: true }).click();
@@ -679,6 +726,7 @@ test('File examples open independent SVG projects and export an animated GIF', {
   const tab = name => ribbon.getByRole('tab', { name, exact: true });
   const headings = ['File','Home','Insert','Draw','Text','Design','Format','Picture','Effects','Arrange','Publish','View','Help'];
   await tab('Home').waitFor();
+  await ribbon.getByRole('button', { name: 'Expand ribbon', exact: true }).click();
   assert.deepEqual(await ribbon.getByRole('tab').allTextContents(), headings);
   let commandCount = 0;
   for (const name of headings) {
@@ -787,7 +835,7 @@ test('File examples open independent SVG projects and export an animated GIF', {
   await card.getByRole('button', { name: 'coastal-field-day •', exact: true }).click();
   await card.getByRole('button', { name: 'Diamond Diamond', exact: true }).waitFor();
   await card.getByRole('button', { name: 'coastal-motion-study', exact: true }).click();
-  await card.getByRole('button', { name: 'Export', exact: true }).click();
+  await fileCommand(card, 'Export image');
   const dialog = card.getByRole('dialog');
   await dialog.getByLabel('Format').selectOption('gif');
   await dialog.getByLabel('Output width').fill('96');
@@ -825,6 +873,153 @@ test('File examples open independent SVG projects and export an animated GIF', {
   await web.getByRole('button', { name: 'Blue square', exact: true }).click();
   await card.getByRole('button', { name: 'web-image', exact: true }).waitFor();
   assert.deepEqual(errors, []);
+});
+
+test('the side panels collapse independently and leave room for the drawing at narrow widths', { timeout: 45000 }, async t => {
+  const h = await harness(t);
+  const browser = await chromium.launch({ executablePath: edge, headless: true, chromiumSandbox: false });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
+  await page.goto(h.launch.url);
+  await page.getByRole('button', { name: 'Canvas Workshop', exact: true }).click();
+  const card = page.frameLocator('#app-container iframe');
+  const layers = card.getByRole('complementary', { name: 'Layers', exact: true });
+  const properties = card.getByRole('complementary', { name: 'Object properties', exact: true });
+  const stage = card.getByRole('region', { name: 'Artwork viewport' });
+  const toggle = (name, expanded) => card.getByRole('button', { name: (expanded ? 'Collapse ' : 'Expand ') + name + ' panel', exact: true });
+  await layers.waitFor();
+  await properties.waitFor();
+  const width = (await stage.boundingBox()).width;
+  await toggle('Layers', true).press('Enter');
+  await layers.waitFor({ state: 'hidden' });
+  assert.equal(await properties.isVisible(), true);
+  assert.ok((await stage.boundingBox()).width > width);
+  await toggle('Properties', true).click();
+  await properties.waitFor({ state: 'hidden' });
+  await toggle('Layers', false).click();
+  await layers.waitFor();
+  assert.equal(await properties.isVisible(), false);
+
+  await page.setViewportSize({ width: 920, height: 940 });
+  await card.getByRole('group', { name: 'Editor panels' }).waitFor();
+  assert.equal(await layers.isVisible(), false);
+  assert.equal(await properties.isVisible(), false);
+  const narrowWidth = (await stage.boundingBox()).width;
+  await toggle('Layers', false).click();
+  await layers.waitFor();
+  assert.ok((await stage.boundingBox()).width < narrowWidth);
+  await layers.getByRole('button', { name: 'Add shape', exact: true }).click();
+  await layers.getByRole('button', { name: 'Insert rectangle', exact: true }).click();
+  const ribbon = card.getByRole('region', { name: 'Editing ribbon' });
+  await ribbon.getByRole('tab', { name: 'Format', exact: true }).click();
+  await ribbon.getByRole('button', { name: 'Two-Color Gradient', exact: true }).click();
+  await properties.getByRole('button', { name: 'Second colour', exact: true }).waitFor();
+  assert.equal(await layers.isVisible(), false);
+  await toggle('Properties', true).click();
+  await properties.waitFor({ state: 'hidden' });
+  assert.equal((await stage.boundingBox()).width, narrowWidth);
+  await card.getByRole('button', { name: 'Fit drawing', exact: true }).press('F9');
+  await layers.waitFor();
+
+  await page.setViewportSize({ width: 1440, height: 940 });
+  await toggle('Layers', true).waitFor();
+  assert.equal(await properties.isVisible(), false);
+});
+
+test('the shared colour chooser edits canvas, brush, object, photo and effect colours', { timeout: 60000 }, async t => {
+  const h = await harness(t);
+  const browser = await chromium.launch({ executablePath: edge, headless: true, chromiumSandbox: false });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, acceptDownloads: true });
+  await page.goto(h.launch.url);
+  await page.getByRole('button', { name: 'Canvas Workshop', exact: true }).click();
+  const card = page.frameLocator('#app-container iframe');
+  const ribbon = card.getByRole('region', { name: 'Editing ribbon' });
+  const tab = name => ribbon.getByRole('tab', { name, exact: true });
+  const layer = card.getByRole('region', { name: 'Layer Layer 1', exact: true });
+  const properties = card.getByRole('complementary', { name: 'Object properties' });
+  const choose = async (label, value, options = {}) => {
+    const button = card.getByRole('button', { name: label, exact: true });
+    await button.click();
+    const dialog = card.getByRole('dialog', { name: label, exact: true });
+    const hex = dialog.getByRole('textbox', { name: 'Hex colour' });
+    if (options.swatch) await dialog.getByRole('button', { name: 'Use ' + value, exact: true }).click();
+    else if (value) await hex.fill(value);
+    if (options.opacity) await dialog.getByRole('spinbutton', { name: 'Opacity (%)', exact: true }).fill(options.opacity);
+    if (options.cancel) await hex.press('Escape');
+    else await dialog.getByRole('button', { name: value ? 'Apply colour' : 'None', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    return button;
+  };
+  await card.getByRole('button', { name: 'Full screen', exact: true }).click();
+  await page.getByRole('button', { name: 'Full view', exact: true }).click();
+  await page.getByRole('button', { name: 'Minimize composer', exact: true }).click();
+
+  await tab('View').click();
+  await ribbon.getByRole('button', { name: 'Preferences', exact: true }).click();
+  await choose('Default background colour', '#FDE047', { swatch: true });
+  await card.getByRole('dialog', { name: 'Preferences', exact: true }).getByRole('button', { name: 'Apply', exact: true }).click();
+  await fileCommand(card, 'New canvas');
+  const newCanvas = card.getByRole('dialog', { name: 'New canvas', exact: true });
+  assert.equal(await newCanvas.getByRole('button', { name: 'Background colour', exact: true }).textContent(), '#FDE047');
+  const background = await choose('Background colour', '#ABCDEF', { cancel: true });
+  assert.equal(await background.textContent(), '#FDE047');
+  await choose('Background colour', '#F8FAFC');
+  await newCanvas.getByRole('button', { name: 'Apply', exact: true }).click();
+  await tab('View').click();
+  await ribbon.getByRole('button', { name: 'Background and guides', exact: true }).click();
+  await choose('Background colour', '#E5E7EB');
+  await card.getByRole('dialog', { name: 'Background and guides', exact: true }).getByRole('button', { name: 'Apply', exact: true }).click();
+
+  const add = card.getByRole('group', { name: 'Add artwork' });
+  await add.getByRole('button', { name: 'Add shape', exact: true }).click();
+  await add.getByRole('button', { name: 'Insert rectangle', exact: true }).click();
+  await choose('Colour', '#112233', { opacity: '50' });
+  await properties.getByText('Gradient and outline', { exact: true }).click();
+  await choose('Second colour', '#445566');
+  await choose('Middle colour', '#778899');
+  await choose('Middle colour', null);
+  await choose('Outline colour', '#ABCDEF');
+  await properties.getByText('Drop shadow', { exact: true }).click();
+  await choose('Shadow colour', '#40335577');
+  await properties.getByRole('button', { name: 'Apply changes', exact: true }).click();
+  await properties.getByText('Effects stack', { exact: true }).click();
+  await choose('Effect colour', '#123456');
+  await properties.getByRole('button', { name: 'Lock effect', exact: true }).click();
+
+  await tab('Draw').click();
+  await choose('Brush colour', '#2563EB', { swatch: true });
+  await ribbon.getByRole('button', { name: 'Line', exact: true }).click();
+  const canvas = await card.locator('canvas[aria-label="Artwork canvas"]').boundingBox();
+  await page.mouse.move(canvas.x + canvas.width * .1, canvas.y + canvas.height * .1);
+  await page.mouse.down();
+  await page.mouse.move(canvas.x + canvas.width * .24, canvas.y + canvas.height * .2, { steps: 3 });
+  await page.mouse.up();
+  await layer.getByRole('button', { name: 'Line Stroke', exact: true }).waitFor();
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="white"/></svg>';
+  await card.getByLabel('Add photo from file').setInputFiles({ name: 'colour-test.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(svg) });
+  await layer.getByRole('button', { name: 'colour-test Image', exact: true }).click();
+  await properties.getByText('Photo adjustments', { exact: true }).click();
+  await choose('Colorize colour', '#DC2626', { swatch: true });
+  await properties.getByRole('button', { name: 'Apply changes', exact: true }).click();
+  await card.getByText('Updated colour-test.', { exact: true }).waitFor();
+
+  await fileCommand(card, 'Save project');
+  const save = card.getByRole('dialog', { name: 'Save project', exact: true });
+  const pending = page.waitForEvent('download');
+  await save.getByRole('button', { name: 'Save', exact: true }).click();
+  const file = await pending;
+  const project = parseProject(JSON.parse(await fs.readFile(await file.path(), 'utf8')));
+  const [rectangle, line, photo] = project.Layers;
+  assert.equal(project.Background, '#E5E7EB');
+  assert.equal(rectangle.Color, '#80112233');
+  assert.equal(rectangle.Appearance.GradientColor, '#445566');
+  assert.equal(rectangle.Appearance.GradientMiddle, null);
+  assert.equal(rectangle.Appearance.OutlineColor, '#ABCDEF');
+  assert.equal(rectangle.Appearance.ShadowColor, '#40335577');
+  assert.equal(rectangle.Effects[0].Color, '#123456');
+  assert.equal(line.Color, '#2563EB');
+  assert.equal(photo.Photo.Colorize, '#DC2626');
 });
 
 test('the packaged Tauri WebView opens and edits the embedded card', { skip: !process.env.PANNRUM_NATIVE_CDP, timeout: 90_000 }, async () => {

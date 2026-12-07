@@ -62,6 +62,45 @@ test('Azure CLI authorization retries the alternate audience and leaves replay i
   assert.deepEqual(headers, ['Bearer primary-token', 'Bearer alternate-token']);
 });
 
+test('Azure CLI retries a forbidden response with an explicit token audience error', async () => {
+  const audiences = [];
+  const chat = new HostChat({
+    store: new MemoryKV(), plugins: { tools: async () => ({ tools: [], mapping: {} }) },
+    profiles: async () => ({
+      id: 'azure-test', endpoint: 'https://sample.openai.azure.com/openai/v1/responses',
+      authHeader: 'azure-cli', effort: 'none', model: 'deployment-name',
+      getCredential: async alternate => { audiences.push(alternate); return alternate ? 'legacy-token' : 'foundry-token'; }
+    }),
+    fetcher: async (_url, init) => init.headers.Authorization === 'Bearer foundry-token'
+      ? Response.json({ error: { code: 'InvalidAuthenticationTokenAudience' } },
+        { status: 403, headers: { 'x-ms-error-code': 'Forbidden' } })
+      : Response.json({ status: 'completed', output_text: 'Azure is ready.' })
+  });
+  const result = await chat.send({ message: 'Hello from Pannrum.', pluginIds: [], mode: 'live' });
+  assert.equal(result.messages.at(-1).text, 'Azure is ready.');
+  assert.deepEqual(audiences, [false, true]);
+});
+
+test('Azure CLI shows a forbidden request ID and firewall hint without leaking the provider body', async () => {
+  const audiences = [];
+  const chat = new HostChat({
+    store: new MemoryKV(), plugins: { tools: async () => ({ tools: [], mapping: {} }) },
+    profiles: async () => ({
+      id: 'azure-test', endpoint: 'https://sample.openai.azure.com/openai/v1/responses',
+      authHeader: 'azure-cli', effort: 'none', model: 'deployment-name',
+      getCredential: async alternate => { audiences.push(alternate); return 'fixture-token'; }
+    }),
+    fetcher: async () => Response.json({ error: { code: 'Forbidden', message: 'Access denied due to Virtual Network/Firewall rules. private provider text' } },
+      { status: 403, headers: { 'x-ms-request-id': 'test-request-403' } })
+  });
+  await assert.rejects(chat.send({ message: 'Hello from Pannrum.', pluginIds: [], mode: 'live' }), error => {
+    assert.match(error.message, /HTTP 403.*while generating a chat reply.*Azure code Forbidden.*Request ID test-request-403.*firewall/i);
+    assert.doesNotMatch(error.message, /private provider text/);
+    return true;
+  });
+  assert.deepEqual(audiences, [false]);
+});
+
 test('Responses tool loop preserves reasoning, activates skills, streams and replays exact SHA matches', async t => {
   const recordings = path.resolve('.tmp/host-cache-' + crypto.randomUUID());
   t.after(() => fs.rm(recordings, { recursive: true, force: true }));

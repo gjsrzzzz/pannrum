@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { FlatButton } from './ribbon.jsx';
 import { Kind, maxSide, parseLayer } from './model.mjs';
+import { ColourField } from './colours.jsx';
 
 const display = (value, scale) => Math.round(value * scale * 10000) / 10000;
 
@@ -23,16 +24,18 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
   const [error, setError] = useState('');
   if (!layer) return <p className="panel-empty">Select a layer to edit its properties.</p>;
   const field = (label, key, opts = {}) => {
-    const { group, scale = 1, numeric, ...props } = opts;
+    const { group, scale = 1, numeric, colour, ...props } = opts;
     const original = group ? layer[group][key] : layer[key];
     const id = group ? group + '.' + key : key;
-    const value = draft[id] ?? (numeric ? display(original, scale) : original);
-    return <Property label={label} value={value} onChange={v => setDraft(previous => ({ ...previous, [id]: v }))}
+    const value = Object.hasOwn(draft, id) ? draft[id] : numeric ? display(original, scale) : original;
+    const onChange = v => setDraft(previous => ({ ...previous, [id]: v }));
+    if (colour) return <ColourField label={label} value={value} onChange={onChange} {...props} />;
+    return <Property label={label} value={value} onChange={onChange}
       {...(numeric ? { type: 'number', step: 'any' } : {})} {...props} />;
   };
   const number = (label, key, min, max, group, scale) => field(label, key, { min, max, group, scale, numeric: true });
   const toggle = (label, key, group) => field(label, key, { group, type: 'checkbox' });
-  const color = (label, key, group, placeholder) => field(label, key, { group, maxLength: 9, placeholder });
+  const color = (label, key, group, options) => field(label, key, { group, colour: true, ...options });
   const choice = (label, key, group, values) => {
     const id = group + '.' + key;
     return <label className="field">{label}<select value={draft[id] ?? layer[group][key]}
@@ -53,8 +56,7 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
         const group = second ? next[first] : next;
         const key = second ?? first, previous = group[key];
         if (typeof previous === 'number' && String(value).trim() === '') throw Error('Enter a value for ' + key + '.');
-        group[key] = typeof previous === 'number' ? Number(value) / (scaled[id] ?? 1)
-          : ['GradientColor', 'GradientMiddle', 'Colorize'].includes(key) ? (value.trim() || null) : value;
+        group[key] = typeof previous === 'number' ? Number(value) / (scaled[id] ?? 1) : value;
       }
       apply(parseLayer(next));
       setError('');
@@ -78,7 +80,7 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
       {toggle('Mirror left to right', 'FlipX', 'Transform')}{toggle('Mirror top to bottom', 'FlipY', 'Transform')}
       {layer.Kind === Kind.Callout && number('Callout tip', 'Adjust', .05, .95, 'Transform')}
     </details>
-    {!image && color('Colour (hex)', 'Color')}
+    {!image && color('Colour', 'Color')}
     {stroke && <details data-section="brush"><summary>Path and brush</summary>
       {number('Brush width', 'BrushWidth', 1, 200)}
       {choice('Brush style', 'Style', 'Brush', ['plain','chalk','marker','stamp','ribbon','theme'])}
@@ -102,21 +104,21 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
       </details>
     </>}
     {!image && <details data-section="appearance"><summary>Gradient and outline</summary>
-      {color('Second colour (hex)', 'GradientColor', 'Appearance', 'None')}
-      {color('Middle colour (hex)', 'GradientMiddle', 'Appearance', 'None')}
+      {color('Second colour', 'GradientColor', 'Appearance', { optional: true })}
+      {color('Middle colour', 'GradientMiddle', 'Appearance', { optional: true })}
       {choice('Gradient style', 'GradientStyle', 'Appearance', ['linear','radial','bands'])}
       {number('Gradient angle (°)', 'GradientAngle', -360, 360, 'Appearance')}
       {choice('Fill pattern', 'Pattern', 'Appearance', ['none','paper','linen','waves','dots','image'])}
       {number('Pattern scale', 'PatternScale', .1, 12, 'Appearance')}
       <div className="field-grid">{number('Pattern offset X', 'PatternX', -1000, 1000, 'Appearance')}
         {number('Pattern offset Y', 'PatternY', -1000, 1000, 'Appearance')}</div>
-      {!stroke && <>{color('Outline colour (hex)', 'OutlineColor', 'Appearance')}
+      {!stroke && <>{color('Outline colour', 'OutlineColor', 'Appearance')}
         {number('Outline width', 'OutlineWidth', 0, 200, 'Appearance')}</>}
       {choice('Edge profile', 'Edge', 'Appearance', ['solid','dash','dot','double','triple'])}
     </details>}
     <details data-section="soft-edge"><summary>Soft edge</summary>{number('Edge feather', 'Feather', 0, 1, 'Appearance')}</details>
     <details data-section="shadow"><summary>Drop shadow</summary>
-      {color('Shadow colour (hex)', 'ShadowColor', 'Appearance')}
+      {color('Shadow colour', 'ShadowColor', 'Appearance')}
       <div className="field-grid">{number('Offset X', 'ShadowX', -1000, 1000, 'Appearance')}
         {number('Offset Y', 'ShadowY', -1000, 1000, 'Appearance')}</div>
       {number('Softness', 'ShadowBlur', 0, 100, 'Appearance')}
@@ -133,7 +135,7 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
         {number('Blur / sharpen', 'Blur', -12, 12, 'Photo')}
         <div className="field-grid">{number('Red balance', 'Red', -1, 1, 'Photo')}
           {number('Green balance', 'Green', -1, 1, 'Photo')}{number('Blue balance', 'Blue', -1, 1, 'Photo')}</div>
-        {color('Colorize (hex)', 'Colorize', 'Photo', 'None')}
+        {color('Colorize colour', 'Colorize', 'Photo', { optional: true, alpha: false })}
       </details>
       <details><summary>Flip and cutout</summary>
         {toggle('Flip horizontally', 'FlipHorizontal', 'Photo')}
