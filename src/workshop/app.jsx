@@ -189,7 +189,8 @@ function Workshop() {
   const [helpText, setHelpText] = useState('');
   const [backgroundHandles, setBackgroundHandles] = useState(false);
   const [navigator, setNavigator] = useState(false);
-  const [visibleTools, setVisibleTools] = useState({ ribbon: true, standard: true, drawing: true, formatting: false, history: true, zoom: true });
+  const [ribbonCollapsed, setRibbonCollapsed] = useState(!defaults.ShowTools);
+  const [quickAccessVisible, setQuickAccessVisible] = useState(true);
   const [solidPalette, setSolidPalette] = useState(false);
   const copiedFormat = useRef(null);
   const fillInput = useRef(null), captureInput = useRef(null);
@@ -748,6 +749,7 @@ function Workshop() {
           Units: revised.Units, Resolution: revised.Resolution, HighContrast: draft.HighContrast, ShowTools: draft.ShowTools,
           Quality: clamp(Number(draft.Quality) || .92, .1, 1) };
         setDefaults(next);
+        if (next.ShowTools !== defaults.ShowTools) setRibbonCollapsed(!next.ShowTools);
         try { localStorage.setItem('canvas-workshop-defaults', JSON.stringify(next)); } catch {}
       } else if (dialog === 'Picture properties') {
         const entries = custom.split('\n').filter(line => line.trim()).map(line => {
@@ -1184,24 +1186,42 @@ function Workshop() {
   }, [selected, layers, panel]);
 
   function keyboard(event) {
+    if (event.defaultPrevented) return;
+    if (!dialog && (event.ctrlKey || event.metaKey) && event.key === 'F1') {
+      event.preventDefault();
+      setRibbonCollapsed(value => !value);
+      return;
+    }
     if (event.key === 'Escape') {
       if (!busy && dialog) setDialog('');
       if (drag.current) { drag.current = null; setPreview(null); }
       setTool('Move');
       setEffectPreview(null);
     }
-    if (dialog || busy || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
+    if (dialog || busy) return;
+    if (event.key === 'F10') {
+      event.preventDefault();
+      root.current.querySelector('[role=tab][tabindex="0"]')?.focus();
+      return;
+    }
+    const inField = /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName);
+    if (inField && event.key !== 'F6') return;
     if (!(event.ctrlKey || event.metaKey)) {
       if (event.key === 'Delete') removeLayer();
       if (event.key === 'F2') { event.preventDefault(); setPropertiesVisible(value => !value); }
       if (event.key === 'F3') { event.preventDefault(); setLayersVisible(value => !value); }
       if (event.key === 'F6' || event.key === 'F9') {
         event.preventDefault();
-        const regions = [canvas.current, root.current.querySelector('.layers-panel button'), root.current.querySelector('.properties-panel input')].filter(item => item?.offsetParent);
-        if (event.key === 'F9') regions[1]?.focus();
-        else regions[(regions.indexOf(event.target) + 1) % regions.length]?.focus();
+        const regions = [root.current.querySelector('[role=tab][tabindex="0"]'), canvas.current,
+          root.current.querySelector('.layers-panel button'), root.current.querySelector('.properties-panel input'),
+          root.current.querySelector('.statusbar input')].filter(item => item?.offsetParent);
+        if (event.key === 'F9') root.current.querySelector('.layers-panel button')?.focus();
+        else {
+          const current = regions.findIndex(item => item === event.target || item.closest('[role=tablist], aside, footer')?.contains(event.target));
+          regions[(current + (event.shiftKey ? -1 : 1) + regions.length) % regions.length]?.focus();
+        }
       }
-      if (event.key.startsWith('Arrow') && selection.length) {
+      if (event.target === canvas.current && event.key.startsWith('Arrow') && selection.length) {
         event.preventDefault();
         const step = event.shiftKey ? gridSize : 1;
         editSelection(item => ({ ...item, X: clamp(item.X + (event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0), -32768, 32768),
@@ -1213,7 +1233,8 @@ function Workshop() {
     const actions = { z: () => travel(event.shiftKey ? 'after' : 'before'), y: () => travel('after'),
       n: () => beginDialog('New canvas'), o: () => openInput.current.click(), s: () => beginDialog('Save project'),
       a: () => selectIndices(layers.map((_, index) => index)), c: () => copy(), x: () => copy(true), v: () => paste(),
-      d: duplicate, g: () => groupSelection(event.shiftKey), arrowup: () => reorder(1), arrowdown: () => reorder(-1) };
+      d: duplicate, g: () => groupSelection(event.shiftKey), arrowup: () => reorder(1), arrowdown: () => reorder(-1),
+      '0': () => setZoom(1), '+': () => stepZoom(10), '=': () => stepZoom(10), '-': () => stepZoom(-10) };
     if (actions[key]) { event.preventDefault(); actions[key](); }
   }
   function groupSelection(clear = false) {
@@ -1235,6 +1256,11 @@ function Workshop() {
     setStatus(({ Move: 'Drag a layer to move it.', Pan: 'Drag to pan the workspace.', Nodes: 'Drag a node to move it, click to add one, or Alt-click to remove one.',
       Mask: 'Draw the mask on the selected image.', Repair: 'Paint the affected area. For clone, click the source first.',
       Region: 'Drag a region to select objects. Hold Shift to add to the selection.' })[name] || 'Drag on the canvas to draw.');
+  }
+  function stepZoom(amount) {
+    const percent = Math.round(scale * 100);
+    const target = amount > 0 ? Math.floor(percent / 10 + 1) * 10 : Math.ceil(percent / 10 - 1) * 10;
+    setZoom(clamp(target, 1, 200) / 100);
   }
   function showInspector(section, focusLabel, effect) {
     setPropertiesVisible(true);
@@ -1374,7 +1400,7 @@ function Workshop() {
   });
   const canvasTool = name => command(name, canvasToolIcons[name], () => setEditorTool(name),
     name === 'Nodes' && layer?.Kind !== Kind.Stroke ? 'Select a drawing layer first.' : '');
-  const classicMenus = [
+  const commandCatalog = [
     ['File', [
       dialogCommand('New canvas', 'file'), template('New from Template'), openFile, visual('Visual Open', 'open'),
       command('Open from Web', 'web', () => { setPageImages([]); setSourceUrl(''); beginDialog('Open from Web'); }),
@@ -1423,7 +1449,7 @@ function Workshop() {
       command(propertiesVisible ? 'Hide properties' : 'Show properties', 'settings', () => setPropertiesVisible(value => !value)),
       command(snap ? 'Disable Snap to Grid' : 'Enable Snap to Grid', 'texture', () => setSnap(value => !value)),
       command(play ? 'Pause animation' : 'Play animation', 'motion', () => setPlay(value => !value)),
-      dialogCommand('Background and guides', 'settings'), dialogCommand('Customize Toolbars', 'settings'),
+      dialogCommand('Background and guides', 'settings'), dialogCommand('Ribbon settings', 'settings'),
       dialogCommand('Preferences', 'settings'), dialogCommand('Shortcuts', 'help')
     ]],
     ['Insert', [textCommand, command('From File', 'open', () => photoInput.current.click(), layerLimit), visual('Visual Insert', 'insert'),
@@ -1451,102 +1477,10 @@ function Workshop() {
       dialogCommand('Tutorial', 'gallery'),
       dialogCommand('Keyboard Shortcuts', 'help', 'Shortcuts'), dialogCommand('Format support', 'info'), dialogCommand('About Canvas Workshop', 'info')]]
   ];
-  const standardTools = [
-    ['File and output tools', [
-      dialogCommand('New', 'file', 'New canvas'), { ...openFile, label: 'Open' },
-      dialogCommand('Save', 'save', 'Save project'), { ...exportImageCommand, label: 'Export' },
-      printLayout, command('Print Preview', 'pagePreview', () => previewOutput('print', print)), previewCommand, digitalCamera
-    ]],
-    ['Editing tools', [cutLayers, copyLayers, pasteLayers, formatPainter]]
-  ];
   const setTypography = changes => editSelection(item => item.Kind === Kind.Text
     ? { ...item, Typography: { ...item.Typography, ...changes } } : item);
 
-  return <main ref={root} className={'workshop ' + mode + (defaults.HighContrast ? ' high-contrast' : '')}
-    onKeyDown={event => { if (event.key === 'Escape') setContextHelp(false); keyboard(event); }}
-    onClickCapture={event => {
-      if (!contextHelp) return;
-      const target = event.target.closest('button, input, select, summary');
-      if (!target) return;
-      event.stopPropagation(); event.preventDefault(); setContextHelp(false);
-      const label = target.getAttribute('aria-label') || target.closest('label')?.firstChild?.textContent ||
-        target.textContent.trim() || 'This control';
-      const detail = target.getAttribute('title');
-      setHelpText(detail && detail !== label ? label + '. ' + detail : label.trim() + '. See Contents and Index for related workflows.');
-      beginDialog('What’s This?');
-    }} aria-label="Canvas Workshop">
-    <header className="topbar">
-      <div className="brand"><span className="brand-icon" aria-hidden="true"><i /><i /><i /></span>
-        <div><h1>Canvas Workshop</h1><span className="document-name">{filename}</span></div>
-      </div>
-      <div className="file-actions">
-        {canFullscreen && <ToolbarButton command={command(mode === 'fullscreen' ? 'Exit full screen' : 'Full screen',
-          mode === 'fullscreen' ? 'exitFullscreen' : 'fullscreen', () => run(async () => {
-            const result = await app.requestDisplayMode({ mode: mode === 'fullscreen' ? 'inline' : 'fullscreen' });
-            setMode(result.mode);
-          }))} disabled={busy} />}
-      </div>
-      <input ref={openInput} type="file" aria-label="Open artwork" accept={'.canvaswork,' + photoTypes} hidden onChange={e => pickFile(e, false)} />
-      <input ref={photoInput} type="file" aria-label="Add photo from file" accept={photoTypes} hidden onChange={e => pickFile(e, true)} />
-      <input ref={fillInput} type="file" aria-label="Open picture fill" accept={photoTypes} hidden onChange={importPictureFill} />
-      <input ref={captureInput} type="file" aria-label="Capture or select an image" accept="image/*" capture="environment" hidden onChange={e => pickFile(e, false)} />
-      <input ref={replaceInput} type="file" aria-label="Replace image source" accept={photoTypes} hidden onChange={replaceSource} />
-      <input ref={batchInput} type="file" aria-label="Batch files" accept={'.canvaswork,' + photoTypes} multiple hidden onChange={event => {
-        const files = Array.from(event.target.files); event.target.value = ''; if (files.length) batchExport(files);
-      }} />
-      <input ref={folderInput} type="file" aria-label="Batch folder" webkitdirectory="" multiple hidden onChange={event => {
-        const files = Array.from(event.target.files).filter(file => /\.(canvaswork|svg|png|jpe?g|webp|gif|bmp|avif|ico|mix)$/i.test(file.name));
-        event.target.value = '';
-        if (files.length) batchExport(files);
-        else setStatus('The folder has no supported pictures.');
-      }} />
-    </header>
-    <nav className="classic-menus" aria-label="Main menu">
-      {classicMenus.map(([name, commands]) => <EditorMenu name={name} key={name} disabled={busy}>
-        {commands.map((item, index) => <React.Fragment key={item.label + ':' + index}>
-          <CommandButton command={item} />
-          {name === 'File' && item === openFile && <details className="menu-submenu">
-            <summary><RibbonIcon name="templates" />Open Examples</summary>
-            {examples.map(example => <button type="button" key={example.id} className="command-row" title={example.category} onClick={() => openExample(example)}>
-              <PictureThumbnail project={example.create()} /><span>{example.name}</span>
-            </button>)}
-          </details>}
-        </React.Fragment>)}
-        {name === 'File' && recent.length > 0 && <details className="menu-submenu">
-          <summary><RibbonIcon name="open" />Recent files</summary>
-          {recent.map(file => <CommandButton key={file.name} command={command(file.name, 'file', () => importFile(file, false))} />)}
-        </details>}
-        {name === 'Arrange' && <Choice label="Align relative to" value={relative} change={setRelative} options={['canvas','selection']} />}
-      </EditorMenu>)}
-    </nav>
-    {defaults.ShowTools && visibleTools.ribbon && <Ribbon groups={ribbonGroups} disabled={busy} />}
-    <div className="toolbar">
-      {visibleTools.standard && standardTools.map(([label, commands]) => <div key={label} className="tool-group" role="group" aria-label={label}>
-        {commands.map(item => <ToolbarButton key={item.label} command={item} disabled={busy}
-          pressed={item === formatPainter ? tool === 'Format Painter' : undefined} />)}
-      </div>)}
-      {visibleTools.history && <div className="tool-group" role="group" aria-label="History">
-        <ToolbarButton command={command('Undo', 'undo', () => travel('before'), history.before.length ? '' : 'There are no earlier edits.')} disabled={busy} />
-        <ToolbarButton command={command('Redo', 'redo', () => travel('after'), history.after.length ? '' : 'There are no later edits.')} disabled={busy} />
-      </div>}
-      {defaults.ShowTools && visibleTools.drawing && <div className="tool-group" role="group" aria-label="Canvas tools">
-        {drawingTools.map(name => <ToolbarButton key={name} command={canvasTool(name)} pressed={tool === name} disabled={busy} />)}
-        <ToolbarButton command={command('Draw AutoShapes', 'shape', () => showCatalog('draw-shapes', 'Draw AutoShapes', 'shape'), layerLimit)} disabled={busy} />
-        <EditorMenu name="More tools" icon={<RibbonIcon name="more" />} disabled={busy}>
-          <CommandButton command={{ ...canvasTool('Nodes'), label: 'Edit path nodes' }} />
-          <CommandButton command={ribbon.draw[4]} />
-          <CommandButton command={ribbon.draw[5]} />
-        </EditorMenu>
-      </div>}
-      {visibleTools.standard && <div className="tool-group object-tools" role="group" aria-label="Object tools">
-        <ToolbarButton command={ribbon.web[5]} disabled={busy} />
-        <ToolbarButton command={{ ...ribbon.fill[0], label: 'Fill Color' }} disabled={busy} />
-        <EditorMenu name="Arrange objects" icon={<RibbonIcon name="arrange" />} disabled={busy}>
-          {classicMenus.find(([name]) => name === 'Arrange')[1].map(item => <CommandButton key={item.label} command={item} />)}
-        </EditorMenu>
-        <ToolbarButton command={{ ...contextHelpCommand, label: 'Context Help' }} disabled={busy} />
-      </div>}
-      {['Brush','Line','Curve','Freeform','Arrow'].includes(tool) && <div className="pen">
+  const penControls = <div className="pen">
         <input aria-label="Brush colour" type="color" value={pen.color.length === 7 ? pen.color : '#' + pen.color.slice(3)}
           onChange={e => setPen({ ...pen, color: e.target.value })} />
         <input aria-label="Brush width" type="number" min="1" max="200" value={pen.width}
@@ -1555,31 +1489,8 @@ function Workshop() {
           {['plain','chalk','marker','stamp','ribbon','theme'].map(style => <option key={style}>{style}</option>)}</select>
         <input aria-label="Brush opacity" type="range" min="0.05" max="1" step=".05" value={pen.opacity}
           onChange={e => setPen({ ...pen, opacity: +e.target.value })} />
-      </div>}
-      {visibleTools.zoom && <div className="zoom">
-        <ToolbarButton command={command('Fit', 'fit', () => setZoom(null))} pressed={zoom === null} />
-        <input aria-label="Zoom percent" type="range" min="1" max="200" value={Math.round(scale * 100)}
-          onChange={e => setZoom(Number(e.target.value) / 100)} />
-        <input type="number" aria-label="Exact zoom percent" min="1" max="200" value={Math.round(scale * 100)}
-          onChange={e => setZoom(clamp(+e.target.value, 1, 200) / 100)} />
-      </div>}
-      {navigator && <div className="navigator" role="group" aria-label="Pan and zoom navigator">
-        <button type="button" className="navigator-preview" aria-label="Center on artwork" onClick={event => {
-          const pane = stage.current, artwork = canvas.current.getBoundingClientRect(), view = pane.getBoundingClientRect();
-          const thumbnail = event.currentTarget.getBoundingClientRect();
-          const x = event.detail ? (event.clientX - thumbnail.left) / thumbnail.width : .5;
-          const y = event.detail ? (event.clientY - thumbnail.top) / thumbnail.height : .5;
-          pane.scrollTo(pane.scrollLeft + artwork.left - view.left + (origin.X + x * project.Width) * scale - view.width / 2,
-            pane.scrollTop + artwork.top - view.top + (origin.Y + y * project.Height) * scale - view.height / 2);
-        }}><PictureThumbnail project={project} /></button>
-        <ToolbarButton command={command('Zoom out', 'zoomOut', () => setZoom(clamp(scale / 1.25, .01, 2)))} />
-        <output>{Math.round(scale * 100)}%</output>
-        <ToolbarButton command={command('Zoom in', 'zoomIn', () => setZoom(clamp(scale * 1.25, .01, 2)))} />
-        <FlatButton icon="fit" onClick={() => setZoom(null)}>Fit artwork</FlatButton>
-        <FlatButton icon="region" onClick={() => zoomTo(true)} disabled={!selection.length}>Fit selection</FlatButton>
-        <ToolbarButton command={command('Close navigator', 'close', () => setNavigator(false))} />
-      </div>}
-      {visibleTools.formatting && <div className="formatting-toolbar" role="group" aria-label="Formatting toolbar">
+      </div>;
+  const fontControls = <div className="formatting-toolbar" role="group" aria-label="Text formatting">
         <select aria-label="Toolbar font family" title="Font family" disabled={busy || !!needsText}
           value={needsText ? '' : layer.Typography.Font} onChange={event => setTypography({ Font: event.target.value })}>
           {needsText && <option value="">Font family</option>}
@@ -1601,8 +1512,138 @@ function Workshop() {
         {['Left', 'Center', 'Right'].map((side, Alignment) => <ToolbarButton key={side} disabled={busy}
           command={command('Align text ' + side.toLowerCase(), 'align' + side, () => setTypography({ Alignment }), needsText)}
           pressed={!needsText && layer.Typography.Alignment === Alignment} />)}
+      </div>;
+  const commands = Object.fromEntries(commandCatalog);
+  const group = (label, actions, controls) => ({ label, actions, controls });
+  const tab = (id, label, groups) => ({ id, label, groups });
+  const quick = [
+    dialogCommand('New', 'file', 'New canvas'), { ...openFile, label: 'Open' },
+    dialogCommand('Save', 'save', 'Save project'), { ...exportImageCommand, label: 'Export' },
+    { ...commands.Edit[0], label: 'Undo', icon: 'undo' }, { ...commands.Edit[1], label: 'Redo', icon: 'redo' }
+  ];
+  const fileGroups = [
+    group('New and open', [
+      ...commands.File.slice(0, 6), template('Open Examples')
+    ]),
+    group('Save and export', commands.File.slice(6, 16)),
+    group('Print and manage', [...commands.File.slice(16), command('Print Preview', 'pagePreview', () => previewOutput('print', print))]),
+    ...(recent.length ? [group('Recent files', recent.map(file => command(file.name, 'open', () => importFile(file, false))))] : [])
+  ];
+  const tabs = [
+    tab('home', 'Home', [
+      group('Clipboard', commands.Edit.slice(2, 7)),
+      group('History', [...commands.Edit.slice(0, 2), commands.Edit.at(-1)]),
+      group('Selection', [...commands.Tools.slice(0, 2), ...commands.Edit.slice(10, 13)]),
+      group('Objects', commands.Edit.slice(7, 10)),
+      group('Formatting', [formatPainter, copyFormat, applyFormat, { ...ribbon.fill[0], label: 'Fill Color' }])
+    ]),
+    tab('insert', 'Insert', [
+      group('Artwork', commands.Insert.slice(0, 5)),
+      group('Shapes', [...ribbon.draw.slice(0, 2), ...shapes]),
+      group('Links', [ribbon.web[5]])
+    ]),
+    tab('draw', 'Draw', [
+      group('Canvas tools', drawingTools.map(name => ({ ...canvasTool(name), pressed: tool === name }))),
+      group('Drawing', [{ ...canvasTool('Nodes'), label: 'Edit path nodes' },
+        command('Draw AutoShapes', 'shape', () => showCatalog('draw-shapes', 'Draw AutoShapes', 'shape'), layerLimit),
+        ...ribbon.draw.slice(2)]),
+      group('Brush settings', [], penControls)
+    ]),
+    tab('text', 'Text', [
+      group('Insert and style', ribbon.text), group('Text controls', [], fontControls)
+    ]),
+    tab('design', 'Design', [
+      group('Templates', ribbon.templates), group('Background', [backgroundCommand, ribbon.fill[1], pictureSetup])
+    ]),
+    tab('format', 'Format', [
+      group('Fill', ribbon.fill), group('Edges', ribbon.edge),
+      group('Styles', [ribbon.web[3], formatPainter, copyFormat, applyFormat])
+    ]),
+    tab('picture', 'Picture', [
+      group('Crop and size', [...ribbon.crop, commands.Tools.at(-2)]),
+      group('Corrections', ribbon.retouch.slice(0, 3)), group('Repair', ribbon.retouch.slice(3))
+    ]),
+    tab('effects', 'Effects', [
+      group('Appearance', ribbon.effects.slice(0, 4)), group('Presets and depth', ribbon.effects.slice(4)),
+      group('Light and surface', [...ribbon.web.slice(0, 3), commands.Effects.at(-1)])
+    ]),
+    tab('arrange', 'Arrange', [
+      group('Group and transform', commands.Arrange.slice(0, 4)), group('Order', commands.Arrange.slice(4, 8)),
+      group('Rotate and flip', commands.Arrange.slice(8, 12)),
+      group('Align', commands.Arrange.slice(12), <Choice label="Align relative to" value={relative} change={setRelative} options={['canvas','selection']} />)
+    ]),
+    tab('publish', 'Publish', [
+      group('Web and animation', ribbon.web.slice(5)), group('Output', [...ribbon.output, exportImageCommand])
+    ]),
+    tab('view', 'View', [
+      group('Zoom', [...commands.View.slice(0, 5), commands.View[6], command('Actual size', 'fit', () => setZoom(1))]),
+      group('Workspace', [commands.View[5], ...commands.View.slice(7, 12), commands.View[13]]),
+      group('Animation', [commands.View[12]]),
+      group('Windows', commands.Window),
+      group('Settings', [...commands.View.slice(14), commands.Tools.at(-1)])
+    ]),
+    tab('help', 'Help', [group('Canvas Workshop', commands.Help)])
+  ];
+
+  return <main ref={root} className={'workshop ' + mode + (defaults.HighContrast ? ' high-contrast' : '')}
+    onKeyDown={event => { if (event.key === 'Escape') setContextHelp(false); keyboard(event); }}
+    onClickCapture={event => {
+      if (!contextHelp) return;
+      const target = event.target.closest('button, input, select, summary');
+      if (!target) return;
+      event.stopPropagation(); event.preventDefault(); setContextHelp(false);
+      const label = target.getAttribute('aria-label') || target.closest('label')?.firstChild?.textContent ||
+        target.textContent.trim() || 'This control';
+      const detail = target.getAttribute('title');
+      setHelpText(detail && detail !== label ? label + '. ' + detail : label.trim() + '. See Contents and Index for related workflows.');
+      beginDialog('What’s This?');
+    }} aria-label="Canvas Workshop">
+    <header className="topbar">
+      <div className="brand"><span className="brand-icon" aria-hidden="true"><i /><i /><i /></span>
+        <div><h1>Canvas Workshop</h1><span className="document-name">{filename}</span></div>
+      </div>
+      <div className="file-actions">
+        {quickAccessVisible && <div role="toolbar" aria-label="Quick access" className="quick-access">
+          {quick.map(item => <ToolbarButton key={item.label} command={item} disabled={busy} />)}
+        </div>}
+        {canFullscreen && <ToolbarButton command={command(mode === 'fullscreen' ? 'Exit full screen' : 'Full screen',
+          mode === 'fullscreen' ? 'exitFullscreen' : 'fullscreen', () => run(async () => {
+            const result = await app.requestDisplayMode({ mode: mode === 'fullscreen' ? 'inline' : 'fullscreen' });
+            setMode(result.mode);
+          }))} disabled={busy} />}
+      </div>
+      <input ref={openInput} type="file" aria-label="Open artwork" accept={'.canvaswork,' + photoTypes} hidden onChange={e => pickFile(e, false)} />
+      <input ref={photoInput} type="file" aria-label="Add photo from file" accept={photoTypes} hidden onChange={e => pickFile(e, true)} />
+      <input ref={fillInput} type="file" aria-label="Open picture fill" accept={photoTypes} hidden onChange={importPictureFill} />
+      <input ref={captureInput} type="file" aria-label="Capture or select an image" accept="image/*" capture="environment" hidden onChange={e => pickFile(e, false)} />
+      <input ref={replaceInput} type="file" aria-label="Replace image source" accept={photoTypes} hidden onChange={replaceSource} />
+      <input ref={batchInput} type="file" aria-label="Batch files" accept={'.canvaswork,' + photoTypes} multiple hidden onChange={event => {
+        const files = Array.from(event.target.files); event.target.value = ''; if (files.length) batchExport(files);
+      }} />
+      <input ref={folderInput} type="file" aria-label="Batch folder" webkitdirectory="" multiple hidden onChange={event => {
+        const files = Array.from(event.target.files).filter(file => /\.(canvaswork|svg|png|jpe?g|webp|gif|bmp|avif|ico|mix)$/i.test(file.name));
+        event.target.value = '';
+        if (files.length) batchExport(files);
+        else setStatus('The folder has no supported pictures.');
+      }} />
+    </header>
+    <Ribbon tabs={tabs} file={fileGroups} collapsed={ribbonCollapsed} setCollapsed={setRibbonCollapsed} disabled={busy} />
+    {navigator && <div className="navigator" role="group" aria-label="Pan and zoom navigator">
+        <button type="button" className="navigator-preview" aria-label="Center on artwork" onClick={event => {
+          const pane = stage.current, artwork = canvas.current.getBoundingClientRect(), view = pane.getBoundingClientRect();
+          const thumbnail = event.currentTarget.getBoundingClientRect();
+          const x = event.detail ? (event.clientX - thumbnail.left) / thumbnail.width : .5;
+          const y = event.detail ? (event.clientY - thumbnail.top) / thumbnail.height : .5;
+          pane.scrollTo(pane.scrollLeft + artwork.left - view.left + (origin.X + x * project.Width) * scale - view.width / 2,
+            pane.scrollTop + artwork.top - view.top + (origin.Y + y * project.Height) * scale - view.height / 2);
+        }}><PictureThumbnail project={project} /></button>
+        <ToolbarButton command={command('Zoom out', 'zoomOut', () => setZoom(clamp(scale / 1.25, .01, 2)))} />
+        <output>{Math.round(scale * 100)}%</output>
+        <ToolbarButton command={command('Zoom in', 'zoomIn', () => setZoom(clamp(scale * 1.25, .01, 2)))} />
+        <FlatButton icon="fit" onClick={() => setZoom(null)}>Fit artwork</FlatButton>
+        <FlatButton icon="region" onClick={() => zoomTo(true)} disabled={!selection.length}>Fit selection</FlatButton>
+        <ToolbarButton command={command('Close navigator', 'close', () => setNavigator(false))} />
       </div>}
-    </div>
     <nav className="document-tabs" aria-label="Open pictures">
       {documents.map(item => <button key={item.id} aria-current={item.id === active.id ? 'page' : undefined}
         title={item.saved !== item.history.current.project ? 'Unsaved changes' : item.name}
@@ -1755,12 +1796,29 @@ function Workshop() {
           onClick={() => setPanel(name)}>{name}</FlatButton>)}
       </div>
     </div>
-    <footer className="statusbar">
-      <FlatButton icon="crop" onClick={() => beginDialog('Canvas size and crop')} disabled={busy}>Canvas size and crop</FlatButton>
-      <span role={error && !dialog ? 'alert' : 'status'}>{dialog ? status : (error || status)}</span>
-      {cursor && <span className="cursor-readout">{Math.round(cursor.X)}, {Math.round(cursor.Y)} px</span>}
-      {layer && <span className="cursor-readout">{Math.round(layer.Width)} × {Math.round(layer.Height)}</span>}
-      <span className="dimensions" title={'Canvas Workshop card ' + cardRevision}>{project.Width} × {project.Height} px</span>
+    <footer className="statusbar" aria-label="Drawing status">
+      <div className="drawing-metrics">
+        <FlatButton icon="crop" aria-label="Canvas size and crop" title="Canvas size and crop"
+          onClick={() => beginDialog('Canvas size and crop')} disabled={busy}>
+          <span title={'Canvas Workshop card ' + cardRevision}>{project.Width} × {project.Height} px</span>
+        </FlatButton>
+        <span title={project.NamedLayers.length + ' layers'}>{layers.length} {layers.length === 1 ? 'object' : 'objects'}</span>
+        {selection.length > 0 && <span>{selection.length} selected</span>}
+        {layer && selection.length === 1 && <span className="cursor-readout" title={layer.Name + ' size'}>
+          Object {Math.round(layer.Width)} × {Math.round(layer.Height)} px
+        </span>}
+        {cursor && <span className="cursor-readout" title="Cursor coordinates">{Math.round(cursor.X)}, {Math.round(cursor.Y)} px</span>}
+      </div>
+      <span className="status-message" role={error && !dialog ? 'alert' : 'status'} title={error || status}>{dialog ? status : (error || status)}</span>
+      <div className="zoom" role="group" aria-label="Document zoom">
+        <ToolbarButton command={command('Fit drawing', 'fit', () => setZoom(null))} pressed={zoom === null} />
+        <FlatButton aria-label="Zoom out" title="Zoom out" onClick={() => stepZoom(-10)}>−</FlatButton>
+        <input aria-label="Zoom percent" type="range" min="1" max="200" value={Math.round(scale * 100)}
+          onChange={e => setZoom(Number(e.target.value) / 100)} />
+        <FlatButton aria-label="Zoom in" title="Zoom in" onClick={() => stepZoom(10)}>+</FlatButton>
+        <label className="zoom-value"><input type="number" aria-label="Exact zoom percent" min="1" max="200" value={Math.round(scale * 100)}
+          onChange={e => { if (e.target.value) setZoom(clamp(+e.target.value, 1, 200) / 100); }} />%</label>
+      </div>
     </footer>
     {['New canvas','Canvas size and crop','Save project','Save As','Save and close','Export image'].includes(dialog) &&
       <FileDialog key={dialog} mode={dialog} project={dialog === 'New canvas' ? { ...blank(), ...defaults } : project}
@@ -1820,7 +1878,7 @@ function Workshop() {
       close={closeDialog} choose={id => { activate(id); closeDialog(); }} />}
     {dialog === 'Contents and Index' && <Dialog title={dialog} close={closeDialog}>
       <Property label="Find a command" value={helpText} onChange={setHelpText} />
-      {[...classicMenus, ...ribbonGroups.map(item => [item.label + ' ribbon', item.actions])].map(([label, actions]) => {
+      {[['File', fileGroups.flatMap(group => group.actions)], ...tabs.map(item => [item.label, item.groups.flatMap(group => group.actions ?? [])])].map(([label, actions]) => {
         const matches = actions.filter(action => (label + ' ' + action.label).toLowerCase().includes(helpText.trim().toLowerCase())
           && action.label !== 'Contents and Index' && action.label !== 'What’s This?');
         if (!matches.length) return null;
@@ -1831,21 +1889,19 @@ function Workshop() {
     {dialog === 'What’s This?' && <Dialog title={dialog} close={closeDialog}><p>{helpText}</p></Dialog>}
     {dialog === 'Tutorial' && <Dialog title={dialog} close={closeDialog}>
       <ol className="tutorial-steps">
-        <li>Open Coastal Field Day from File → Open Examples. Each picture element opens as a layer.</li>
+        <li>Open Coastal Field Day from File → Open Examples. Expand a layer to select its individual objects.</li>
         <li>Add editable text with the Text ribbon. Use Designer Text to apply a style while keeping the words editable.</li>
         <li>Select an image object and use Crop &amp; size → Cut Out. Draw the mask and choose where the copy goes.</li>
-        <li>Save the project and use Output → Save for Use In to create a finished image.</li>
+        <li>Save the project and use Publish → Save for Use In to create a finished image.</li>
       </ol>
       <FlatButton icon="open" className="accent" onClick={() => { openExample(examples[1]); closeDialog(); }}>Open Coastal Field Day</FlatButton>
     </Dialog>}
     {dialog === 'About Canvas Workshop' && <Dialog title={dialog} close={closeDialog}>
       <p>Canvas Workshop is Pannrum’s local layer-based graphics editor. Card revision {cardRevision}.</p>
     </Dialog>}
-    {dialog === 'Customize Toolbars' && <Dialog title={dialog} close={closeDialog}>
-      {Object.entries({ ribbon: 'Editing ribbon', standard: 'Standard toolbar', drawing: 'Canvas drawing tools',
-        formatting: 'Formatting toolbar', history: 'History buttons', zoom: 'Quick zoom controls' })
-        .map(([key, label]) => <Property key={key} type="checkbox" label={label} value={visibleTools[key]}
-          onChange={value => setVisibleTools(current => ({ ...current, [key]: value }))} />)}
+    {dialog === 'Ribbon settings' && <Dialog title={dialog} close={closeDialog}>
+      <Property label="Collapse ribbon" type="checkbox" value={ribbonCollapsed} onChange={setRibbonCollapsed} />
+      <Property label="Show quick access shortcuts" type="checkbox" value={quickAccessVisible} onChange={setQuickAccessVisible} />
     </Dialog>}
     {['New Layer','Rename Layer','Move to New Layer'].includes(dialog) && <Dialog title={dialog} close={closeDialog}>
       <form onSubmit={event => event.preventDefault()} onKeyDown={event => submitOnEnter(event, saveLayerName)}>
@@ -1904,6 +1960,7 @@ function Workshop() {
     </Dialog>}
     {dialog === 'Shortcuts' && <Dialog title={dialog} close={closeDialog}>
       <p>Ctrl+A selects all editable objects. Ctrl+C, X and V copy, cut and paste objects between open projects. Ctrl+D duplicates, Ctrl+G groups, and Ctrl+Shift+G ungroups.</p>
+      <p>Ctrl+F1 collapses or expands the ribbon. F10 focuses the ribbon tabs. Use Left and Right to switch tabs, Down to enter a tab, and F6 to move between workspace areas.</p>
       <p>F2 and F3 toggle panels. Shift-click adds an object or group. Alt-click selects one object inside a group. Drag an object row to reorder it or move it to another visible, unlocked layer.</p>
       <p>Drag a corner to resize proportionally, an edge to resize on one axis, or the round handle to rotate. Ctrl-drag resizes around the centre.</p>
       <p>Ctrl+Z undoes an edit. Ctrl+Y redoes it. Escape cancels the current gesture or preview.</p>

@@ -1,4 +1,4 @@
-import React, { useId, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 
 const artwork = {
   text: ['M5 8V5h14v3M12 5v14m-4 0h8', 'M3 14h4m-2-2v4'],
@@ -55,6 +55,8 @@ const artwork = {
   nodes: ['M6 17c3-7 7-3 12-10m-11 9 3-7m6-1-3 6', 'M4 17h3v3H4zm13-13h3v3h-3z'],
   more: ['M4 7h16M4 12h16M4 17h16', 'M8 5v4m7 1v4m-4 1v4'],
   chevronRight: ['m9 5 7 7-7 7', 'M9 5h.1'],
+  chevronUp: ['m5 15 7-7 7 7', 'M5 15h.1'],
+  back: ['M20 12H4', 'm10 6-6 6 6 6'],
   chevronDown: ['m5 9 7 7 7-7', 'M5 9h.1'],
   undo: ['M4 10h10a5 5 0 0 1 0 10h-3', 'M9 5l-5 5 5 5'],
   redo: ['M20 10H10a5 5 0 0 0 0 10h3', 'm15 5 5 5-5 5'],
@@ -116,61 +118,119 @@ export function ToolbarButton({ command, pressed, disabled }) {
     title={unavailable || label} disabled={disabled || Boolean(unavailable)} onClick={run} />;
 }
 
-export function Ribbon({ groups, disabled }) {
-  const [active, setActive] = useState(null);
+export function Ribbon({ tabs, file, collapsed, setCollapsed, disabled }) {
+  const [active, setActive] = useState('home');
+  const [temporary, setTemporary] = useState(false);
+  const [fileOpen, setFileOpen] = useState(false);
+  const root = useRef(null);
   const id = useId();
-  const root = useRef(null), popup = useRef(null), trigger = useRef(null);
-  const group = groups.find(item => item.id === active);
+  const current = tabs.find(tab => tab.id === active) ?? tabs[0];
+  const visible = !fileOpen && (!collapsed || temporary);
+  const tabId = key => id + '-' + key;
 
-  useLayoutEffect(() => {
-    if (!active) return;
-    const place = () => {
-      const bounds = root.current.getBoundingClientRect();
-      const offset = trigger.current.getBoundingClientRect().left - bounds.left;
-      popup.current.style.insetInlineStart = Math.max(4, Math.min(offset, bounds.width - popup.current.offsetWidth - 4)) + 'px';
-    };
-    const dismiss = event => { if (!root.current?.contains(event.target)) setActive(null); };
-    const strip = root.current.querySelector('.ribbon-strip');
-    place();
-    popup.current.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
-    strip.addEventListener('scroll', place);
-    window.addEventListener('resize', place);
+  useEffect(() => {
+    if (!temporary && !fileOpen) return;
+    function dismiss(event) {
+      if (root.current?.contains(event.target)) return;
+      setTemporary(false);
+      setFileOpen(false);
+    }
     document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
     return () => {
-      strip.removeEventListener('scroll', place);
-      window.removeEventListener('resize', place);
       document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
     };
-  }, [active]);
+  }, [temporary, fileOpen]);
 
-  function keyboard(event) {
-    if (event.key === 'Escape' && active) {
-      event.preventDefault();
-      event.stopPropagation();
-      setActive(null);
-      trigger.current?.focus();
-    } else if (['ArrowLeft', 'ArrowRight'].includes(event.key) && event.target.classList.contains('ribbon-button')) {
-      const buttons = [...root.current.querySelectorAll('.ribbon-button:not(:disabled)')];
-      const next = buttons.indexOf(event.target) + (event.key === 'ArrowLeft' ? -1 : 1);
-      event.preventDefault();
-      event.stopPropagation();
-      setActive(null);
-      buttons[(next + buttons.length) % buttons.length]?.focus();
+  useEffect(() => {
+    if (!collapsed) setTemporary(false);
+  }, [collapsed]);
+
+  function choose(key) {
+    if (key === 'file') {
+      setFileOpen(value => !value);
+      setTemporary(false);
+    } else {
+      setFileOpen(false);
+      setActive(key);
+      setTemporary(collapsed);
     }
   }
 
-  return <div ref={root} className="ribbon" role="region" aria-label="Editing ribbon" onKeyDown={keyboard}
-    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setActive(null); }}>
-    <div className="ribbon-strip">
-      {groups.map(item => <button key={item.id} type="button" className="ribbon-button" disabled={disabled}
-        title={item.label} aria-expanded={active === item.id} aria-controls={active === item.id ? id : undefined}
-        onClick={event => { trigger.current = event.currentTarget; setActive(active === item.id ? null : item.id); }}>
-        <RibbonIcon name={item.id} /><span>{item.label}</span>
-      </button>)}
+  function close(returnFocus = false) {
+    setTemporary(false);
+    setFileOpen(false);
+    if (returnFocus) root.current.querySelector('[role=tab][tabindex="0"]')?.focus();
+  }
+
+  function keyboard(event) {
+    if (event.key === 'Escape' && (fileOpen || temporary)) {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+      return;
+    }
+    const tab = event.target.closest('[role=tab]');
+    if (!tab || !['ArrowLeft','ArrowRight','Home','End','ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'ArrowDown') {
+      if (tab.dataset.ribbonTab !== 'file' || !fileOpen) choose(tab.dataset.ribbonTab);
+      requestAnimationFrame(() => root.current?.querySelector('[role=tabpanel]:not([hidden]) button:not(:disabled)')?.focus());
+      return;
+    }
+    const buttons = [...root.current.querySelectorAll('[role=tab]')];
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 :
+      (buttons.indexOf(tab) + (event.key === 'ArrowLeft' ? -1 : 1) + buttons.length) % buttons.length;
+    buttons[next].focus();
+    choose(buttons[next].dataset.ribbonTab);
+  }
+
+  const selected = fileOpen ? 'file' : current.id;
+  return <section ref={root} className="ribbon" aria-label="Editing ribbon" onKeyDown={keyboard}>
+    <div className="ribbon-tabs-row">
+      <div role="tablist" aria-label="Ribbon tabs" className="ribbon-tabs">
+        {[{ id: 'file', label: 'File' }, ...tabs].map(tab =>
+          <button key={tab.id} id={tabId(tab.id)} type="button" role="tab" data-ribbon-tab={tab.id}
+            aria-controls={tabId(tab.id + '-panel')} aria-selected={selected === tab.id}
+            tabIndex={selected === tab.id ? 0 : -1}
+            aria-expanded={tab.id === 'file' ? fileOpen : active === tab.id && visible}
+            onClick={() => choose(tab.id)} onDoubleClick={tab.id === 'file' ? undefined : () => {
+              setActive(tab.id); setTemporary(false); setCollapsed(!collapsed);
+            }}>{tab.label}</button>)}
+      </div>
+      <FlatButton icon={collapsed ? 'chevronDown' : 'chevronUp'} className="ribbon-display"
+        title={(collapsed ? 'Expand' : 'Collapse') + ' ribbon (Ctrl+F1)'}
+        aria-label={(collapsed ? 'Expand' : 'Collapse') + ' ribbon'}
+        onClick={() => { close(); setCollapsed(!collapsed); }} />
     </div>
-    {group && <div ref={popup} id={id} className="menu-popup ribbon-popup" role="group" aria-label={group.label + ' commands'}>
-      {group.actions.map(command => <CommandButton key={command.label} command={command}
-        onRun={() => { trigger.current?.focus(); setActive(null); }} />)}
-    </div>}
-  </div>;
+    <div id={tabId('file-panel')} role="tabpanel" aria-labelledby={tabId('file')} hidden={!fileOpen} className="ribbon-file">
+      {fileOpen && <>
+        <div className="ribbon-file-heading">
+          <FlatButton icon="back" onClick={() => close(true)}>Back to drawing</FlatButton>
+          <h2>File</h2>
+        </div>
+        <div className="ribbon-file-groups">{file.map(group =>
+          <RibbonGroup key={group.label} group={group} disabled={disabled} onRun={() => close()} />)}</div>
+      </>}
+    </div>
+    {tabs.map(tab => <div key={tab.id} id={tabId(tab.id + '-panel')} role="tabpanel" aria-labelledby={tabId(tab.id)}
+      hidden={!visible || tab.id !== active} className={'ribbon-panel' + (temporary ? ' ribbon-temporary' : '')}>
+      {visible && tab.id === active && tab.groups.map(group =>
+        <RibbonGroup key={group.label} group={group} disabled={disabled} onRun={temporary ? () => close() : undefined} />)}
+    </div>)}
+  </section>;
+}
+
+function RibbonGroup({ group, disabled, onRun }) {
+  return <section className="ribbon-group" aria-label={group.label}>
+    <div className="ribbon-commands">
+      {group.controls}
+      {group.actions?.map((item, index) => <FlatButton key={item.label + ':' + index} className="ribbon-command"
+        icon={item.icon} aria-pressed={item.pressed} disabled={disabled || Boolean(item.unavailable)}
+        title={item.unavailable || item.label} onClick={() => { onRun?.(); item.run(); }}>{item.label}</FlatButton>)}
+    </div>
+    <h3>{group.label}</h3>
+  </section>;
 }

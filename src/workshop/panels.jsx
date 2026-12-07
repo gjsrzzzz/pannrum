@@ -59,7 +59,7 @@ export function CanvasOptions({ mode, project, defaults, close, save, fit, showG
       <Property label="Default background (hex)" value={draft.Background} onChange={v => set('Background', v)} />
       <Property label="Default JPEG quality" type="number" min=".1" max="1" step=".01" value={draft.Quality} onChange={v => set('Quality', v)} />
       <Property label="High contrast" type="checkbox" value={draft.HighContrast} onChange={v => set('HighContrast', v)} />
-      <Property label="Show canvas toolbar" type="checkbox" value={draft.ShowTools} onChange={v => set('ShowTools', v)} />
+      <Property label="Expand ribbon on startup" type="checkbox" value={draft.ShowTools} onChange={v => set('ShowTools', v)} />
     </>}
     {mode === 'Background and guides' && <>
       <Property label="Background (hex)" value={draft.Background} onChange={v => set('Background', v)} />

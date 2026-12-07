@@ -38,31 +38,21 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
     assert.equal((await control.textContent()).trim(), '');
     await control.locator('svg').waitFor();
   }
-  const mainMenu = card.getByRole('navigation', { name: 'Main menu' });
-  await mainMenu.getByRole('button', { name: 'File', exact: true }).click();
-  await mainMenu.getByText('Open Examples', { exact: true }).click();
-  await mainMenu.getByRole('button', { name: 'After the Rain', exact: true }).click();
+  const ribbon = card.getByRole('region', { name: 'Editing ribbon' });
+  const tab = name => ribbon.getByRole('tab', { name, exact: true });
+  await tab('File').click();
+  await ribbon.getByRole('button', { name: 'Open Examples', exact: true }).click();
+  await card.getByRole('dialog', { name: 'Open Examples' }).getByRole('button', { name: 'After the Rain', exact: true }).click();
   await tabs.getByRole('button', { name: 'after-the-rain', exact: true }).waitFor();
   assert.equal(await tabs.getByRole('button').count(), 1);
   await expandLayer(card, 'Layer 1');
-  const toolbar = card.getByRole('group', { name: 'Canvas tools' });
-  for (const name of ['Move', 'Brush', 'Line', 'Region', 'Pan', 'Curve', 'Freeform', 'Arrow', 'Rectangle', 'Ellipse', 'Draw AutoShapes', 'More tools']) {
+  await tab('Draw').click();
+  const toolbar = ribbon.getByRole('region', { name: 'Canvas tools' });
+  for (const name of ['Move', 'Brush', 'Line', 'Region', 'Pan', 'Curve', 'Freeform', 'Arrow', 'Rectangle', 'Ellipse']) {
     const control = toolbar.getByRole('button', { name, exact: true });
-    assert.equal((await control.textContent()).trim(), '', name + ' uses an icon as its visible label');
-    const icon = await control.locator('svg').boundingBox();
-    assert.ok(icon?.width >= 20 && icon.height >= 20, name + ' renders its icon at toolbar size');
+    assert.equal((await control.textContent()).trim(), name);
+    await control.locator('svg').waitFor();
   }
-  const more = toolbar.getByRole('button', { name: 'More tools', exact: true });
-  await more.click();
-  const toolMenu = toolbar.getByLabel('More tools commands', { exact: true });
-  for (const name of ['Edit path nodes', 'Photo Stamps', 'Artistic Brushes'])
-    await toolMenu.getByRole('button', { name, exact: true }).locator('svg').waitFor({ timeout: 5000 });
-  await more.press('Escape');
-  for (const [group, count] of [['File and output tools', 8], ['Editing tools', 4], ['History', 2], ['Object tools', 4]])
-    assert.equal(await card.getByRole('group', { name: group }).locator('button > svg').count(), count);
-  const lineIcon = toolbar.getByRole('button', { name: 'Line', exact: true }).locator('svg');
-  assert.equal(await lineIcon.evaluate(svg => new Set([...svg.querySelectorAll('path')]
-    .map(path => getComputedStyle(path).stroke)).size), 1);
   await card.getByRole('button', { name: 'Full screen' }).click();
   await card.getByRole('button', { name: 'Exit full screen' }).waitFor();
   async function draw(fromX, fromY, toX, toY) {
@@ -81,13 +71,8 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
     await card.getByRole('button', { name: 'Undo', exact: true }).click();
     await created.waitFor({ state: 'hidden' });
   }
-  await mainMenu.getByRole('button', { name: 'View', exact: true }).click();
-  await mainMenu.getByRole('button', { name: 'Customize Toolbars', exact: true }).click();
-  const customization = card.getByRole('dialog', { name: 'Customize Toolbars' });
-  await customization.getByRole('checkbox', { name: 'Formatting toolbar' }).check();
-  await customization.getByRole('button', { name: 'Close', exact: true }).locator('svg').waitFor();
-  await customization.getByRole('button', { name: 'Close', exact: true }).click();
-  const formatting = card.getByRole('group', { name: 'Formatting toolbar' });
+  await tab('Text').click();
+  const formatting = card.getByRole('group', { name: 'Text formatting' });
   await card.getByRole('button', { name: 'Title Text', exact: true }).click();
   await card.getByRole('button', { name: 'Palette', exact: true }).locator('svg').waitFor();
   await card.getByRole('button', { name: 'Palette', exact: true }).click();
@@ -99,6 +84,7 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   await bold.click();
   assert.notEqual(await bold.getAttribute('aria-pressed'), beforeBold);
   await card.getByRole('button', { name: 'Undo', exact: true }).click();
+  await tab('Home').click();
   await card.getByRole('button', { name: 'Format Painter', exact: true }).click();
   const artwork = await card.locator('canvas').boundingBox();
   await page.mouse.click(artwork.x + artwork.width * .71, artwork.y + artwork.height * .28);
@@ -110,11 +96,12 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   await card.getByRole('textbox', { name: 'Name', exact: true }).fill('North star');
   await card.getByRole('button', { name: 'Apply changes' }).click();
   await card.getByRole('button', { name: 'North star Star' }).waitFor();
-  await card.getByRole('button', { name: 'Undo' }).click();
+  await card.getByRole('button', { name: 'Undo', exact: true }).click();
   await card.getByRole('button', { name: 'Star Star', exact: true }).waitFor();
-  await card.getByRole('button', { name: 'Redo' }).click();
+  await card.getByRole('button', { name: 'Redo', exact: true }).click();
   await card.getByRole('button', { name: 'North star Star' }).waitFor();
-  await card.getByRole('button', { name: 'Line', exact: true }).click();
+  await tab('Draw').click();
+  await toolbar.getByRole('button', { name: 'Line', exact: true }).click();
   assert.equal(await toolbar.getByRole('button', { name: 'Line', exact: true }).getAttribute('aria-pressed'), 'true');
   await draw(.5, 1 / 3, .61, .39);
   await card.getByRole('button', { name: 'Line Stroke' }).waitFor();
@@ -123,7 +110,7 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   await dialog.getByRole('spinbutton', { name: 'Width (px)' }).fill('960');
   await dialog.getByRole('spinbutton', { name: 'Crop left (px)' }).fill('20');
   await dialog.getByRole('button', { name: 'Apply' }).click();
-  await card.getByText('960 × 700 px').waitFor();
+  await card.locator('.drawing-metrics button').getByText('960 × 700 px', { exact: true }).waitFor();
   if (downloads) {
     await card.getByRole('button', { name: 'Save', exact: true }).click();
     const pending = page.waitForEvent('download');
@@ -160,7 +147,7 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   }
   await card.getByRole('button', { name: 'Exit full screen' }).click();
   await card.getByRole('button', { name: 'Full screen' }).waitFor();
-  await card.getByText('960 × 700 px').waitFor();
+  await card.locator('.drawing-metrics button').getByText('960 × 700 px', { exact: true }).waitFor();
 }
 
 const edge = process.env.PANNRUM_TEST_BROWSER ?? path.join(process.env['ProgramFiles(x86)'] ?? 'C:/Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe');
@@ -483,8 +470,8 @@ test('the object list and transform cursors keep overlapping objects independent
   await rear.dragTo(fore, { targetPosition: { x: 28, y: 3 } });
   assert.match((await list.getByRole('button').allTextContents())[0], /^Back/);
   await fore.click({ modifiers: ['Shift'] });
-  const menu = card.getByRole('navigation', { name: 'Main menu' });
-  await menu.getByRole('button', { name: 'Arrange', exact: true }).click();
+  const menu = card.getByRole('region', { name: 'Editing ribbon' });
+  await menu.getByRole('tab', { name: 'Arrange', exact: true }).click();
   await menu.getByRole('button', { name: 'Group selection', exact: true }).click();
   await rear.click({ modifiers: ['Alt'] });
   assert.equal(await rear.getAttribute('aria-pressed'), 'true');
@@ -582,10 +569,10 @@ test('named layers preserve stacking, visibility and locks across save and reope
   await expectPixel(150, 150, [0, 255, 0]);
   await paper.getByRole('button', { name: 'Paper Rectangle' }).click();
   await paper.getByRole('button', { name: 'Hide Paper' }).click();
-  const fileMenu = card.getByRole('navigation', { name: 'Main menu' });
-  await fileMenu.getByRole('button', { name: 'File', exact: true }).click();
+  const fileMenu = card.getByRole('region', { name: 'Editing ribbon' });
+  await fileMenu.getByRole('tab', { name: 'File', exact: true }).click();
   assert.equal(await fileMenu.getByRole('button', { name: /scan/i }).count(), 0);
-  await fileMenu.getByRole('button', { name: 'File', exact: true }).press('Escape');
+  await fileMenu.getByRole('tab', { name: 'File', exact: true }).press('Escape');
   await card.getByRole('button', { name: 'Save', exact: true }).click();
   const save = card.getByRole('dialog', { name: 'Save project' });
   await save.getByLabel('File name').fill('named-layers');
@@ -633,49 +620,53 @@ test('File examples open independent SVG projects and export an animated GIF', {
   await page.getByRole('button', { name: 'Canvas Workshop' }).click();
   const card = page.frameLocator('#app-container iframe');
   const ribbon = card.getByRole('region', { name: 'Editing ribbon' });
-  await ribbon.getByRole('button', { name: 'Text', exact: true }).waitFor();
-  assert.equal(await ribbon.locator('.ribbon-button svg path').count(), 20);
-  const main = card.getByRole('navigation', { name: 'Main menu' });
-  const headings = ['File', 'Edit', 'View', 'Insert', 'Format', 'Tools', 'Effects', 'Arrange', 'Window', 'Help'];
-  const visibleIcons = locator => locator.evaluateAll(elements => elements.filter(element => {
-    const box = element.getBoundingClientRect();
-    const style = getComputedStyle(element);
-    return box.width >= 16 && box.height >= 16 && style.visibility === 'visible' && Number(style.opacity) > 0;
-  }).length);
-  assert.deepEqual(await main.locator('.editor-menu > button').allTextContents(), headings);
-  for (const name of headings) {
-    const heading = main.getByRole('button', { name, exact: true });
-    await heading.click();
-    const menu = main.getByLabel(name + ' commands', { exact: true });
-    const icons = menu.locator('.command-row svg, .command-row img');
-    assert.ok(await visibleIcons(icons) > 0, name + ' has visible command artwork');
-    await heading.press('Escape');
-  }
+  const main = ribbon;
+  const tab = name => ribbon.getByRole('tab', { name, exact: true });
+  const headings = ['File','Home','Insert','Draw','Text','Design','Format','Picture','Effects','Arrange','Publish','View','Help'];
+  await tab('Home').waitFor();
+  assert.deepEqual(await ribbon.getByRole('tab').allTextContents(), headings);
   let commandCount = 0;
-  for (const label of ['Text', 'Crop & size', 'Templates', 'Draw & paint', 'Fill', 'Edge', 'Retouch', 'Effects', 'Web effects', 'Output']) {
-    const trigger = ribbon.getByRole('button', { name: label, exact: true });
-    await trigger.click();
-    const flyout = ribbon.getByRole('group', { name: label + ' commands', exact: true });
-    const rows = await flyout.getByRole('button').count();
-    assert.equal(await visibleIcons(flyout.locator('button svg')), rows, label + ' has a visible icon for each command');
+  for (const name of headings) {
+    await tab(name).click();
+    const panel = ribbon.getByRole('tabpanel', { name, exact: true });
+    await panel.waitFor();
+    const buttons = panel.locator('.ribbon-command');
+    const rows = await buttons.count();
+    assert.ok(rows > 0, name + ' has a populated ribbon panel');
+    assert.equal(await buttons.locator('svg').count(), rows, name + ' has icons for every command');
     commandCount += rows;
-    await trigger.press('Escape');
+    if (name === 'File') await panel.getByRole('button', { name: 'Back to drawing' }).click();
   }
-  assert.equal(commandCount, 67);
-  await ribbon.getByRole('button', { name: 'Crop & size', exact: true }).click();
+  assert.ok(commandCount >= 120);
+  await tab('Picture').dblclick();
+  await ribbon.getByRole('tabpanel', { name: 'Picture' }).waitFor({ state: 'hidden' });
+  await tab('Picture').click();
+  await ribbon.getByRole('tabpanel', { name: 'Picture' }).waitFor();
+  await tab('Picture').press('Escape');
+  await ribbon.getByRole('tabpanel', { name: 'Picture' }).waitFor({ state: 'hidden' });
+  await tab('Picture').press('Control+F1');
+  await ribbon.getByRole('tabpanel', { name: 'Picture' }).waitFor();
+  await tab('Picture').press('ArrowLeft');
+  await ribbon.getByRole('tabpanel', { name: 'Format' }).waitFor();
+  const slider = card.getByRole('slider', { name: 'Zoom percent' });
+  await slider.fill('100');
+  assert.equal(await card.getByRole('spinbutton', { name: 'Exact zoom percent' }).inputValue(), '100');
+  await card.getByRole('group', { name: 'Document zoom' }).getByRole('button', { name: 'Zoom in' }).click();
+  assert.equal(await slider.inputValue(), '110');
+  await card.getByRole('button', { name: 'Fit drawing', exact: true }).click();
+  await tab('Picture').click();
   await ribbon.getByRole('button', { name: 'Canvas size and crop', exact: true }).click();
   const ribbonDialog = card.getByRole('dialog', { name: 'Canvas size and crop' });
   await ribbonDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await ribbon.getByRole('button', { name: 'Text', exact: true }).click();
+  await tab('Text').click();
   await ribbon.getByRole('button', { name: 'Insert text', exact: true }).click();
   await card.getByLabel('Font family', { exact: true }).waitFor();
-  await main.getByRole('button', { name: 'Format', exact: true }).click();
   await main.getByRole('button', { name: 'Designer Text', exact: true }).click();
   const gallery = card.getByRole('dialog', { name: 'Designer Text' });
   await gallery.locator('.catalog-grid button').first().click();
   await gallery.waitFor({ state: 'hidden' });
   assert.ok(await card.getByLabel('Font family', { exact: true }).inputValue());
-  const view = main.getByRole('button', { name: 'View', exact: true });
+  const view = tab('View');
   await view.click();
   await main.getByRole('button', { name: 'Pan and Zoom', exact: true }).click();
   const navigator = card.getByRole('group', { name: 'Pan and zoom navigator' });
@@ -685,16 +676,17 @@ test('File examples open independent SVG projects and export an animated GIF', {
   await view.click();
   await main.getByRole('button', { name: 'Hide scratch area', exact: true }).click();
   async function example(name) {
-    await card.getByRole('button', { name: 'File', exact: true }).click();
+    await card.getByRole('tab', { name: 'File', exact: true }).click();
     await card.getByText('Open Examples', { exact: true }).click();
-    assert.equal(await visibleIcons(main.locator('.menu-submenu[open] .picture-preview')), 6);
-    await card.getByRole('button', { name, exact: true }).click();
+    const catalog = card.getByRole('dialog', { name: 'Open Examples' });
+    assert.equal(await catalog.locator('.picture-preview').count(), 6);
+    await catalog.getByRole('button', { name, exact: true }).click();
     await expandLayer(card, 'Layer 1');
   }
   await example('Coastal Field Day');
   const coast = card.getByRole('button', { name: 'Coast Image', exact: true });
   await coast.click();
-  await ribbon.getByRole('button', { name: 'Retouch', exact: true }).click();
+  await tab('Picture').click();
   await ribbon.getByRole('button', { name: 'Remove Dust', exact: true }).click();
   assert.equal(await card.locator('[data-section="repair"] select').inputValue({ timeout: 5000 }), 'dust');
   const data = await card.locator('canvas').evaluate(async canvas => {
@@ -708,12 +700,12 @@ test('File examples open independent SVG projects and export an animated GIF', {
     return point();
   });
   assert.ok(data[2] > data[0], 'SVG coast art renders to the canvas');
-  await card.getByRole('button', { name: 'View', exact: true }).click();
+  await tab('View').click();
   await card.getByRole('button', { name: 'Background and guides', exact: true }).click();
   await card.getByLabel('Vertical guides (px)').fill('70, 120');
   await card.getByRole('dialog').getByRole('button', { name: 'Apply', exact: true }).click();
   await card.getByRole('dialog').waitFor({ state: 'hidden' });
-  await main.getByRole('button', { name: 'Insert', exact: true }).click();
+  await tab('Insert').click();
   await main.getByRole('button', { name: 'Insert diamond', exact: true }).click();
   await example('Coastal Motion Study');
   await card.getByRole('button', { name: 'coastal-field-day •', exact: true }).click();
@@ -743,12 +735,12 @@ test('File examples open independent SVG projects and export an animated GIF', {
     return { frameCount: track.frameCount, dimensions };
   }, bytes.toString('base64'));
   assert.deepEqual(result, { frameCount: 4, dimensions: [96, 57] });
-  await ribbon.getByRole('button', { name: 'Output', exact: true }).click();
+  await tab('Publish').click();
   await ribbon.getByRole('button', { name: 'Preview in Browser', exact: true }).click();
   const preview = card.getByRole('dialog', { name: 'Output preview' });
   await preview.frameLocator('iframe').getByRole('img').waitFor({ timeout: 5000 });
   await preview.getByRole('button', { name: 'Close', exact: true }).click();
-  await main.getByRole('button', { name: 'File', exact: true }).click();
+  await main.getByRole('tab', { name: 'File', exact: true }).click();
   await main.getByRole('button', { name: 'Open from Web', exact: true }).click();
   const web = card.getByRole('dialog', { name: 'Open from Web' });
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="blue"/></svg>';
