@@ -118,7 +118,7 @@ const server = http.createServer(async (req, res) => {
     } else if (url.pathname === '/api/host/plugin/open' && req.method === 'POST') {
       const { id, toolName } = await readJson(request), plugin = await plugins.connect(id);
       const tool = plugin.tools.find(t => t._meta?.ui?.resourceUri &&
-        (toolName === undefined ? !t.inputSchema.required?.length : t.name === toolName));
+        (toolName === undefined ? t._meta['pannrum/appTool'] !== true && !t.inputSchema.required?.length : t.name === toolName));
       if (!tool) throw Error('This plugin provides tools and skills but no launchable MCP App.');
       const resource = await plugins.resource(id, tool._meta.ui.resourceUri);
       response = toolName === undefined ?
@@ -190,14 +190,14 @@ const server = http.createServer(async (req, res) => {
       if (busy.has(id)) throw Error('A response is already running in this chat.'); busy.add(id);
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
       const emit = event => { if (!res.destroyed) res.write(JSON.stringify(event) + '\n'); };
-      const callApp = (pluginId, name, args) => new Promise((resolve, reject) => {
+      const callApp = (pluginId, name, args, resourceUri) => new Promise((resolve, reject) => {
         const requestId = randomUUID(), signal = AbortSignal.any([aborted.signal, AbortSignal.timeout(20000)]);
         const cleanup = () => { appCalls.delete(requestId); signal.removeEventListener('abort', cancel); };
-        const cancel = () => { cleanup(); reject(Error('Canvas Workshop did not acknowledge the tool request. Check the picture before retrying.')); };
+        const cancel = () => { cleanup(); reject(Error('The plugin did not acknowledge the tool request. Check its current state before retrying.')); };
         if (signal.aborted) { cancel(); return; }
         signal.addEventListener('abort', cancel, { once: true });
         appCalls.set(requestId, result => { cleanup(); resolve(result); });
-        emit({ type: 'app-tool', requestId, pluginId, name, arguments: args });
+        emit({ type: 'app-tool', requestId, pluginId, name, arguments: args, resourceUri });
       });
       try {
         if ((await trash.entries()).some(chat => chat.id === id)) throw Error('Restore this chat from the Recycle Bin first.');

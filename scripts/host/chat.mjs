@@ -44,7 +44,7 @@ export class HostChat {
     const profile = await this.profiles(profileId);
     const azure = profile?.authHeader === 'azure-cli';
     const simulated = !profile || (!azure && !profile.credential && (mode !== 'replay' || profile.id === 'simulated'));
-    const { tools, mapping } = simulated ? { tools: [], mapping: {} } : await this.plugins.tools(pluginIds);
+    const { tools, mapping } = simulated ? { tools: [], mapping: {} } : await this.plugins.tools(pluginIds, { appTools: Boolean(callApp) });
     const canvas = callApp && pluginIds.includes('canvas-workshop');
     if (canvas && !simulated) for (const tool of pictureTools) {
       const name = 'canvas_workshop__' + tool.name;
@@ -66,7 +66,7 @@ export class HostChat {
     let azureCredential, alternateAudience = false;
     const executeTool = async (tool, args, deferResult = false) => {
       emit({ type: 'tool', pluginId: tool.id, name: tool.name, status: 'running' });
-      const result = await (tool.app ? callApp(tool.id, tool.name, args) : this.plugins.call(tool.id, tool.name, args));
+      const result = await (tool.app ? callApp(tool.id, tool.name, args, tool.resourceUri) : this.plugins.call(tool.id, tool.name, args));
       const resourceUri = !result.isError && result._meta?.['pannrum/open'] !== false ? tool.resourceUri : undefined;
       events.push({ pluginId: tool.id, name: tool.name, arguments: args, result, app: tool.app, resourceUri });
       if (!deferResult) emit({ type: 'tool-result', ...events.at(-1) });

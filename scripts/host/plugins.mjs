@@ -94,15 +94,18 @@ export class PluginManager {
     const file = path.resolve(skill.directory, name); if (!file.startsWith(skill.directory + path.sep)) throw Error('Skill reference escapes its folder.');
     const content = await fs.readFile(file, 'utf8'); if (content.length > 32000) throw Error('Skill reference exceeds the text limit.'); return content;
   }
-  async tools(ids) {
+  async tools(ids, { appTools = false } = {}) {
     const tools = [], mapping = {};
     for (const id of ids) {
       const plugin = await this.connect(id);
       for (const tool of plugin.tools) {
         if (tool._meta?.ui?.visibility?.length && !tool._meta.ui.visibility.includes('model')) continue;
+        const resourceUri = tool._meta?.ui?.resourceUri;
+        const app = tool._meta?.['pannrum/appTool'] === true;
+        if (app && (!appTools || typeof resourceUri !== 'string' || !resourceUri.startsWith('ui://'))) continue;
         const name = `${id.replaceAll('-', '_')}__${tool.name}`;
         if (name.length > 64 || !/^[\w-]+$/.test(name)) throw Error('Tool names must fit the model function-name limit.');
-        mapping[name] = { id, name: tool.name, resourceUri: tool._meta?.ui?.resourceUri };
+        mapping[name] = { id, name: tool.name, resourceUri, ...(app && { app }) };
         tools.push({ type: 'function', name, description: tool.description ?? tool.name, parameters: tool.inputSchema, strict: false });
       }
     }

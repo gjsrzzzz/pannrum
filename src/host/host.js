@@ -96,9 +96,9 @@ function workspaceFor(id, saved, storage) {
           const { name: tool, resourceUri, arguments: args, result } = event;
           apps.set(event.pluginId, { tool, resourceUri, args, result });
           active = event.pluginId;
-        } else if (event.app && event.pluginId === workshopId && !event.result?.isError) {
-          if (!apps.has(workshopId)) apps.set(workshopId, { tool: 'open_canvas_workshop' });
-          active = workshopId;
+        } else if (event.app && (event.resourceUri || event.pluginId === workshopId) && !event.result?.isError) {
+          if (!apps.has(event.pluginId)) apps.set(event.pluginId, { tool: event.resourceUri ? event.name : 'open_canvas_workshop' });
+          active = event.pluginId;
         }
       }
     }
@@ -122,8 +122,8 @@ async function rememberWorkspace(workspace) {
     const { id, active, apps, skills } = workspace;
     try { await api(workspaceUrl(id), { active, apps: [...apps], skills: [...skills] }); }
     catch {
-      if (workspace === currentWorkspace && apps.get(workshopId)?.snapshot)
-        $('error').textContent = 'Pannrum could not save the canvas for this chat. Export the project to keep a copy.';
+      if (workspace === currentWorkspace && [...apps.values()].some(app => app.snapshot))
+        $('error').textContent = 'Pannrum could not save the plugin workspace for this chat. Export your work to keep a copy.';
     }
   };
   const saving = (workspace.saving ?? Promise.resolve()).then(save);
@@ -345,12 +345,12 @@ function syncWorkspace() {
   display(view ? workspaceLayout.mode : 'inline');
   updateComposer();
 }
-async function captureCanvas(view) {
-  if (view?.id !== workshopId || !view.initialized || view.restorePending) return;
+async function captureWorkspace(view) {
+  if (!view?.supportsWorkspace || !view.initialized || view.restorePending) return;
   try {
     const result = await view.bridge.callTool({ name: 'pannrum_save_workspace', arguments: {} }, { timeout: 8000 });
     if (!result.isError && result.structuredContent) view.record.snapshot = result.structuredContent;
-  } catch { /* Keep the last saved picture if the frame was disconnected. */ }
+  } catch { /* Keep the last snapshot if the frame was disconnected. */ }
 }
 async function retireView(workspace) {
   const view = workspace.view;
@@ -362,7 +362,7 @@ async function retireView(workspace) {
   view.iframe.hidden = true;
   if (workspace === currentWorkspace) syncWorkspace();
   const retiring = (async () => {
-    await captureCanvas(view);
+    await captureWorkspace(view);
     view.editor?.close();
     view.editor?.remove();
     view.resize?.disconnect();
@@ -380,9 +380,10 @@ async function closeApp() {
   workspace.active = null;
   await retireView(workspace);
 }
-async function openPlugin(workspace, id, resultEvent) {
+async function openPlugin(workspace, id, resultEvent, appTool) {
   const current = workspace.view;
-  if (current?.id === id && (!resultEvent || current.record.resourceUri === resultEvent.resourceUri)) {
+  const requestedUri = resultEvent?.resourceUri ?? appTool?.resourceUri;
+  if (current?.id === id && (!requestedUri || current.record.resourceUri === requestedUri)) {
     if (resultEvent) {
       Object.assign(current.record, { tool: resultEvent.name, args: resultEvent.arguments, result: resultEvent.result });
       await (await readyBridge(workspace, current)).sendToolResult(resultEvent.result);
@@ -391,11 +392,12 @@ async function openPlugin(workspace, id, resultEvent) {
   }
   const request = ++workspace.request;
   const saved = workspace.apps.get(id);
-  const tool = resultEvent?.name ?? saved?.tool;
+  const tool = resultEvent?.name ?? (appTool?.resourceUri ? appTool.name : saved?.tool);
   const opened = await api('/api/host/plugin/open', { id, toolName: tool });
   if (request !== workspace.request) return;
   const resource = opened.resource.contents.find(c => c.mimeType === 'text/html;profile=mcp-app' && typeof c.text === 'string');
   if (!resource) throw Error('This plugin returned no MCP App HTML.');
+  const supportsWorkspace = id === workshopId || resource._meta?.['pannrum/workspace'] === true;
   await retireView(workspace);
   if (request !== workspace.request) return;
 
@@ -425,11 +427,12 @@ async function openPlugin(workspace, id, resultEvent) {
   const size = () => ({ width: iframe.clientWidth, height: iframe.clientHeight });
   const bridge = new AppBridge(null, { name: 'Pannrum', version: '0.1.0' }, {
     serverTools: {}, updateModelContext: {}, message: { text: {} }, openLinks: {}, logging: {},
+    ...(id !== workshopId && { downloadFile: {} }),
     experimental: { 'pannrum/close-plugin': {} }
   }, { hostContext: { displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'], containerDimensions: size(), theme: 'light', locale: navigator.language } });
   let initialized;
   const ready = new Promise(resolve => { initialized = resolve; });
-  const view = { id, record, iframe, bridge, ready, initialized: false, restorePending: id === workshopId && Boolean(record.snapshot) };
+  const view = { id, record, iframe, bridge, ready, supportsWorkspace, initialized: false, restorePending: supportsWorkspace && Boolean(record.snapshot) };
   workspace.view = view;
   syncWorkspace();
 
@@ -460,6 +463,27 @@ async function openPlugin(workspace, id, resultEvent) {
     }
     return {};
   };
+  if (id !== workshopId) bridge.ondownloadfile = async ({ contents }) => {
+    if (workspace !== currentWorkspace || workspace.view !== view || !navigator.userActivation.isActive)
+      throw Error('Use the download button in the active plugin.');
+    const [item] = contents;
+    const resource = item?.resource;
+    const filename = /^file:\/\/\/([^/?#]+)$/.exec(resource?.uri ?? '')?.[1];
+    if (contents.length !== 1 || item?.type !== 'resource' || !filename ||
+        typeof resource.blob !== 'string' || resource.blob.length > 32_000_000)
+      throw Error('The plugin must provide a single embedded file below 24 MB.');
+    const name = decodeURIComponent(filename).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim();
+    if (!name || name === '.' || name === '..') throw Error('The plugin provided an invalid filename.');
+    const bytes = Uint8Array.fromBase64(resource.blob);
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+    const link = document.createElement('a');
+    link.href = url; link.download = name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return {};
+  };
   bridge.onopenlink = async ({ url }) => {
     if (workspace !== currentWorkspace || workspace.view !== view) throw Error('Open the corresponding chat to see this editor.');
     const target = new URL(url); if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1') throw Error('This local host opens only local plugin editor links.');
@@ -480,9 +504,9 @@ async function openPlugin(workspace, id, resultEvent) {
     try {
       await bridge.sendToolInput({ arguments: record.args });
       if (record.result) await bridge.sendToolResult(record.result);
-      if (id === workshopId && record.snapshot) {
+      if (view.restorePending) {
         const restored = await bridge.callTool({ name: 'pannrum_restore_workspace', arguments: { snapshot: record.snapshot } }, { timeout: 8000 });
-        if (restored.isError) throw Error('The saved Canvas Workshop workspace could not be restored.');
+        if (restored.isError) throw Error('The saved plugin workspace could not be restored.');
       }
     } catch (error) {
       if (workspace === currentWorkspace && workspace.view === view) $('error').textContent = error.message;
@@ -517,7 +541,7 @@ async function readyBridge(workspace, view = workspace.view) {
 async function callAppTool(workspace, value) {
   let result;
   try {
-    const view = await openPlugin(workspace, value.pluginId);
+    const view = await openPlugin(workspace, value.pluginId, undefined, value);
     const activeBridge = await readyBridge(workspace, view);
     result = await activeBridge.callTool({ name: value.name, arguments: value.arguments }, { timeout: 8000 });
   } catch (error) {
@@ -572,7 +596,7 @@ async function send() {
     $('query').hidden = true;
     if (workspace !== currentWorkspace) await retireView(workspace);
     else {
-      await captureCanvas(workspace.view);
+      await captureWorkspace(workspace.view);
       await rememberWorkspace(workspace);
     }
     sendingWorkspace = undefined;
