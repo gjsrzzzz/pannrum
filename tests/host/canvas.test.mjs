@@ -25,6 +25,7 @@ test('the bundled plugin exposes the fingerprinted Canvas Workshop', async t => 
 
 export async function exerciseCanvas(page, { downloads = true } = {}) {
   await page.getByRole('button', { name: 'Canvas Workshop' }).click();
+  assert.equal(await page.locator('.workspace-toolbar').count(), 0);
   const card = page.frameLocator('#app-container iframe');
   await card.getByRole('heading', { name: 'Canvas Workshop' }).waitFor();
   assert.match(await card.locator('html').getAttribute('data-card-revision'), /^[a-f0-9]{16}$/);
@@ -148,6 +149,19 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   await card.getByRole('button', { name: 'Exit full screen' }).click();
   await card.getByRole('button', { name: 'Full screen' }).waitFor();
   await card.locator('.drawing-metrics button').getByText('960 × 700 px', { exact: true }).waitFor();
+}
+
+async function exercisePluginClose(page) {
+  const card = page.frameLocator('#app-container iframe');
+  await card.getByRole('button', { name: 'Full screen', exact: true }).click();
+  await card.getByRole('button', { name: 'Exit full screen', exact: true }).waitFor();
+  await card.getByRole('button', { name: 'Close Canvas Workshop', exact: true }).click();
+  await page.locator('#empty-workspace').waitFor();
+  assert.equal(await page.locator('body.fullscreen').count(), 0);
+  await page.getByRole('button', { name: 'Canvas Workshop', exact: true }).click();
+  await card.locator('.drawing-metrics button').getByText('960 × 700 px', { exact: true }).waitFor();
+  await card.getByRole('button', { name: 'Close Canvas Workshop', exact: true }).click();
+  await page.locator('#empty-workspace').waitFor();
 }
 
 const edge = process.env.PANNRUM_TEST_BROWSER ?? path.join(process.env['ProgramFiles(x86)'] ?? 'C:/Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe');
@@ -395,9 +409,10 @@ test('the local bridge edits, saves, reopens and exports artwork offline in Edge
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(h.launch.url);
   await exerciseCanvas(page);
-  assert.deepEqual(errors, []);
   if (process.env.PANNRUM_TEST_SCREENSHOT)
     await page.screenshot({ path: process.env.PANNRUM_TEST_SCREENSHOT });
+  await exercisePluginClose(page);
+  assert.deepEqual(errors, []);
 });
 
 test('the object list and transform cursors keep overlapping objects independently editable', { timeout: 60000 }, async t => {
@@ -787,17 +802,11 @@ test('the packaged Tauri WebView opens and edits the embedded card', { skip: !pr
     const page = context.pages()[0] ?? await context.waitForEvent('page');
     await page.waitForURL(/127\.0\.0\.1/);
     await context.route('**/*', route => /^(http:\/\/127\.0\.0\.1:|blob:|data:)/.test(route.request().url()) ? route.continue() : route.abort());
-    const close = page.getByRole('button', { name: 'Close Pannrum' });
-    await close.waitFor();
     assert.equal(await page.evaluate(() => window.__TAURI__.window.getCurrentWindow().isDecorated()), false);
+    assert.equal(await page.getByRole('button', { name: 'Close Pannrum' }).count(), 0);
     await exerciseCanvas(page, { downloads: false });
-    await page.getByRole('button', { name: 'Full screen', exact: true }).click();
-    await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
     if (process.env.PANNRUM_TEST_SCREENSHOT)
       await page.screenshot({ path: process.env.PANNRUM_TEST_SCREENSHOT });
-    await Promise.all([
-      page.waitForEvent('close', { timeout: 15_000 }),
-      close.click().catch(error => { if (!page.isClosed()) throw error; })
-    ]);
+    await exercisePluginClose(page);
   } finally { await browser.close(); }
 });

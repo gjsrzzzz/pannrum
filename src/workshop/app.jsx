@@ -1610,6 +1610,11 @@ function Workshop() {
             const result = await app.requestDisplayMode({ mode: mode === 'fullscreen' ? 'inline' : 'fullscreen' });
             setMode(result.mode);
           }))} disabled={busy} />}
+        {connected && app.getHostCapabilities()?.experimental?.['pannrum/close-plugin'] &&
+          <ToolbarButton command={command('Close Canvas Workshop', 'close', () => run(async () => {
+            const result = await app.callServerTool({ name: 'pannrum_close_plugin', arguments: {} });
+            if (result.isError) throw Error(result.content.find(item => item.type === 'text')?.text ?? 'The plugin could not close.');
+          }))} disabled={busy} />}
       </div>
       <input ref={openInput} type="file" aria-label="Open artwork" accept={'.canvaswork,' + photoTypes} hidden onChange={e => pickFile(e, false)} />
       <input ref={photoInput} type="file" aria-label="Add photo from file" accept={photoTypes} hidden onChange={e => pickFile(e, true)} />

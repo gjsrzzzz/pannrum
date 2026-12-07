@@ -331,7 +331,6 @@ function renderTrash() {
 function display(mode) {
   const fullscreen = mode === 'fullscreen';
   document.body.classList.toggle('fullscreen', fullscreen);
-  $('display-mode').textContent = fullscreen ? 'Exit full screen' : 'Full screen';
   currentWorkspace?.view?.bridge.setHostContext({ displayMode: mode, availableDisplayModes: ['inline', 'fullscreen'] });
 }
 function syncWorkspace() {
@@ -339,9 +338,7 @@ function syncWorkspace() {
   const view = currentWorkspace?.view;
   const title = view?.iframe.title;
   $('empty-workspace').hidden = Boolean(view);
-  $('app-title').textContent = title ?? 'Plugin workspace';
   $('chat-context').textContent = title ?? 'Local workspace';
-  $('display-mode').disabled = $('close-app').disabled = !view;
   if (!view) display('inline');
   updateComposer();
 }
@@ -424,7 +421,8 @@ async function openPlugin(workspace, id, resultEvent) {
   $('app-container').append(iframe);
   const size = () => ({ width: iframe.clientWidth, height: iframe.clientHeight });
   const bridge = new AppBridge(null, { name: 'Pannrum', version: '0.1.0' }, {
-    serverTools: {}, updateModelContext: {}, message: { text: {} }, openLinks: {}, logging: {}
+    serverTools: {}, updateModelContext: {}, message: { text: {} }, openLinks: {}, logging: {},
+    experimental: { 'pannrum/close-plugin': {} }
   }, { hostContext: { displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'], containerDimensions: size(), theme: 'light', locale: navigator.language } });
   let initialized;
   const ready = new Promise(resolve => { initialized = resolve; });
@@ -432,7 +430,16 @@ async function openPlugin(workspace, id, resultEvent) {
   workspace.view = view;
   syncWorkspace();
 
-  bridge.oncalltool = async params => api('/api/host/tool', { id, name: params.name, arguments: params.arguments ?? {} });
+  bridge.oncalltool = async params => {
+    if (params.name !== 'pannrum_close_plugin')
+      return api('/api/host/tool', { id, name: params.name, arguments: params.arguments ?? {} });
+    const isCurrent = () => workspace === currentWorkspace && workspace.view === view;
+    if (!isCurrent() || running || view.restorePending)
+      throw Error('Wait for the current operation to finish before closing this plugin.');
+    // Acknowledge the request before closing its message channel.
+    setTimeout(guarded(() => { if (isCurrent()) return closeApp(); }), 0);
+    return { content: [] };
+  };
   bridge.onupdatemodelcontext = async value => {
     if (JSON.stringify(value).length > 24000) throw Error('The plugin context is too large.');
     if (workspace.view === view) record.context = value;
@@ -601,25 +608,7 @@ messageInput.onkeyup = event => {
   if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) updatePluginPicker();
 };
 $('new-chat').onclick = guarded(createChat);
-$('display-mode').onclick = () => display(document.body.classList.contains('fullscreen') ? 'inline' : 'fullscreen');
-$('close-app').onclick = guarded(() => { if (!running) return closeApp(); });
-const desktopWindow = window.__TAURI__?.window?.getCurrentWindow();
-if (desktopWindow) {
-  const closeWindow = $('close-window');
-  closeWindow.hidden = false;
-  document.body.classList.add('desktop');
-  closeWindow.onclick = guarded(async () => {
-    closeWindow.disabled = true;
-    try {
-      const workspace = currentWorkspace;
-      if (workspace) {
-        await captureCanvas(workspace.view);
-        await rememberWorkspace(workspace);
-      }
-      await desktopWindow.close();
-    } finally { closeWindow.disabled = false; }
-  });
-}
+if (window.__TAURI__?.window) document.body.classList.add('desktop');
 $('mode').onchange = guarded(() => api('/api/host/mode', { mode: $('mode').value }));
 const openAIEndpoint = 'https://api.openai.com/v1/responses';
 const defaultModel = 'gpt-6-luna';
