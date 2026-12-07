@@ -24,8 +24,10 @@ test('the bundled plugin exposes the fingerprinted Canvas Workshop', async t => 
 });
 
 export async function exerciseCanvas(page, { downloads = true } = {}) {
+  assert.equal(await page.locator('#workspace').isHidden(), true);
   await page.getByRole('button', { name: 'Canvas Workshop' }).click();
-  assert.equal(await page.locator('.workspace-toolbar').count(), 0);
+  await page.locator('body[data-workspace-view=inline]').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Full view', exact: true }).count(), 0);
   const card = page.frameLocator('#app-container iframe');
   await card.getByRole('heading', { name: 'Canvas Workshop' }).waitFor();
   assert.match(await card.locator('html').getAttribute('data-card-revision'), /^[a-f0-9]{16}$/);
@@ -46,6 +48,12 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   await card.getByRole('dialog', { name: 'Open Examples' }).getByRole('button', { name: 'After the Rain', exact: true }).click();
   await tabs.getByRole('button', { name: 'after-the-rain', exact: true }).waitFor();
   assert.equal(await tabs.getByRole('button').count(), 1);
+  await card.getByRole('button', { name: 'Full screen' }).click();
+  await card.getByRole('button', { name: 'Exit full screen' }).waitFor();
+  assert.equal(await page.getByRole('log').isVisible(), true);
+  await page.getByRole('button', { name: 'Full view', exact: true }).click();
+  await page.locator('body[data-workspace-view=full]').waitFor();
+  await page.getByRole('button', { name: 'Minimize composer' }).click();
   await expandLayer(card, 'Layer 1');
   await tab('Draw').click();
   const toolbar = ribbon.getByRole('region', { name: 'Canvas tools' });
@@ -54,8 +62,6 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
     assert.equal((await control.textContent()).trim(), ['Move', 'Brush', 'Freeform'].includes(name) ? name : '');
     await control.locator('svg').waitFor();
   }
-  await card.getByRole('button', { name: 'Full screen' }).click();
-  await card.getByRole('button', { name: 'Exit full screen' }).waitFor();
   async function draw(fromX, fromY, toX, toY) {
     const box = await card.locator('canvas').boundingBox();
     assert.ok(box.width > 100 && box.height > 100);
@@ -146,6 +152,8 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
     await card.getByRole('button', { name: 'Oval', exact: true }).click();
     await card.getByText('Updated test-photo.').waitFor();
   }
+  await page.getByRole('button', { name: 'Exit full view' }).click();
+  await page.locator('body[data-workspace-view=side]').waitFor();
   await card.getByRole('button', { name: 'Exit full screen' }).click();
   await card.getByRole('button', { name: 'Full screen' }).waitFor();
   await card.locator('.drawing-metrics button').getByText('960 × 700 px', { exact: true }).waitFor();
@@ -155,13 +163,38 @@ async function exercisePluginClose(page) {
   const card = page.frameLocator('#app-container iframe');
   await card.getByRole('button', { name: 'Full screen', exact: true }).click();
   await card.getByRole('button', { name: 'Exit full screen', exact: true }).waitFor();
+  assert.equal(await page.getByRole('log').isVisible(), true);
+  await page.getByRole('button', { name: 'Full view', exact: true }).click();
+  await page.locator('body[data-workspace-view=full]').waitFor();
+  if (await page.evaluate(() => Boolean(window.__TAURI__?.window)))
+    await page.waitForFunction(() => window.__TAURI__.window.getCurrentWindow().isFullscreen());
+  assert.equal(await page.getByRole('log').isHidden(), true);
+  const message = page.getByRole('textbox', { name: 'Message' });
+  await message.fill('A draft stays with the composer');
+  const floating = page.locator('#chat-composer');
+  const previous = await floating.boundingBox();
+  const grip = await page.getByRole('button', { name: 'Move composer' }).boundingBox();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + grip.width / 2 - 60, grip.y + grip.height / 2 - 60, { steps: 4 });
+  await page.mouse.up();
+  const moved = await floating.boundingBox();
+  assert.ok(moved.x < previous.x - 30 && moved.y < previous.y - 30);
+  await page.getByRole('button', { name: 'Minimize composer' }).click();
+  await message.waitFor({ state: 'hidden' });
+  const minimized = await floating.boundingBox();
+  assert.ok(minimized.x > moved.x && minimized.y > moved.y);
+  await page.getByRole('button', { name: 'Restore composer' }).click();
+  assert.equal(await message.inputValue(), 'A draft stays with the composer');
+  await page.getByRole('button', { name: 'Exit full view' }).click();
+  await page.locator('body[data-workspace-view=side]').waitFor();
+  assert.equal(await page.getByRole('log').isVisible(), true);
   await card.getByRole('button', { name: 'Close Canvas Workshop', exact: true }).click();
-  await page.locator('#empty-workspace').waitFor();
-  assert.equal(await page.locator('body.fullscreen').count(), 0);
+  await page.locator('#workspace').waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: 'Canvas Workshop', exact: true }).click();
   await card.locator('.drawing-metrics button').getByText('960 × 700 px', { exact: true }).waitFor();
   await card.getByRole('button', { name: 'Close Canvas Workshop', exact: true }).click();
-  await page.locator('#empty-workspace').waitFor();
+  await page.locator('#workspace').waitFor({ state: 'hidden' });
 }
 
 const edge = process.env.PANNRUM_TEST_BROWSER ?? path.join(process.env['ProgramFiles(x86)'] ?? 'C:/Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe');
@@ -184,6 +217,12 @@ test('a custom chat name and panel sizes persist when the desktop host restarts'
   await page.waitForFunction(() => !document.getElementById('plugins-button').disabled);
   assert.equal(await entry.getAttribute('aria-current'), 'true');
 
+  const dock = async () => {
+    await page.frameLocator('#app-container iframe').getByRole('button', { name: 'Full screen', exact: true }).click();
+    await page.getByRole('button', { name: 'Full view', exact: true }).waitFor();
+  };
+  await page.getByRole('button', { name: 'Canvas Workshop', exact: true }).click();
+  await dock();
   const sidebar = page.getByRole('separator', { name: 'Sidebar width' });
   const chat = page.getByRole('separator', { name: 'Chat width' });
   const pixels = async handle => Number(await handle.getAttribute('aria-valuenow'));
@@ -209,6 +248,7 @@ test('a custom chat name and panel sizes persist when the desktop host restarts'
   await page.goto(restarted.launch.url);
   await entry.click();
   await page.getByRole('log').getByText('This first message should keep the custom title', { exact: true }).waitFor();
+  await dock();
   assert.equal(await pixels(sidebar), initialSidebar + 72);
   assert.equal(await pixels(chat), initialChat + 12);
 });

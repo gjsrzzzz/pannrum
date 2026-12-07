@@ -1,5 +1,6 @@
 import { AppBridge, PostMessageTransport } from '@modelcontextprotocol/ext-apps/app-bridge';
 import { findPluginCommand } from './plugin-command.js';
+import { createWorkspaceLayout } from './workspace-layout.js';
 const $ = id => document.getElementById(id);
 const api = async (url, body) => { const response = await fetch(url, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const value = await response.json(); if (!response.ok) throw Error(value.message ?? 'The local operation failed.'); return value; };
 const guarded = (fn, errorId = 'error') => async (...args) => { try { $(errorId).textContent = ''; return await fn(...args); } catch (error) { $(errorId).textContent = error.message; } };
@@ -8,6 +9,7 @@ let trashRenderTimer;
 const workshopId = 'canvas-workshop';
 const workspaces = new Map();
 const messageInput = $('message'), pluginPicker = $('plugin-picker');
+const workspaceLayout = createWorkspaceLayout(display);
 let mention, activeOption;
 
 function closePluginPicker() {
@@ -134,6 +136,7 @@ function switchWorkspace(id, saved, storage) {
   const previous = currentWorkspace;
   chatId = id;
   currentWorkspace = workspaceFor(id, saved, storage);
+  if (previous !== currentWorkspace) display('inline');
   syncWorkspace();
   if (previous && previous !== currentWorkspace && previous !== sendingWorkspace) {
     previous.request++;
@@ -157,7 +160,6 @@ async function createChat() {
     state.chats = [chat, ...state.chats.filter(item => item.id !== chat.id)];
     const retiring = newChat(chat.id, chat);
     renderHistory();
-    if (document.body.classList.contains('fullscreen')) display('inline');
     messageInput.focus();
     await retiring;
   } finally { button.disabled = false; }
@@ -329,17 +331,18 @@ function renderTrash() {
   if (Number.isFinite(nextExpiry)) trashRenderTimer = setTimeout(renderTrash, nextExpiry - now);
 }
 function display(mode) {
-  const fullscreen = mode === 'fullscreen';
-  document.body.classList.toggle('fullscreen', fullscreen);
-  currentWorkspace?.view?.bridge.setHostContext({ displayMode: mode, availableDisplayModes: ['inline', 'fullscreen'] });
+  const view = currentWorkspace?.view;
+  workspaceLayout.set(mode, view?.iframe.title);
+  view?.bridge.setHostContext({ displayMode: workspaceLayout.mode === 'inline' ? 'inline' : 'fullscreen',
+    availableDisplayModes: ['inline', 'fullscreen'] });
+  $('layout').dispatchEvent(new Event('layoutchange'));
 }
 function syncWorkspace() {
   for (const iframe of $('app-container').querySelectorAll('iframe')) iframe.hidden = iframe !== currentWorkspace?.view?.iframe;
   const view = currentWorkspace?.view;
   const title = view?.iframe.title;
-  $('empty-workspace').hidden = Boolean(view);
   $('chat-context').textContent = title ?? 'Local workspace';
-  if (!view) display('inline');
+  display(view ? workspaceLayout.mode : 'inline');
   updateComposer();
 }
 async function captureCanvas(view) {
@@ -446,9 +449,9 @@ async function openPlugin(workspace, id, resultEvent) {
     return {};
   };
   bridge.onrequestdisplaymode = async ({ mode }) => {
-    const supported = workspace === currentWorkspace && mode === 'fullscreen' ? 'fullscreen' : 'inline';
-    if (workspace === currentWorkspace && workspace.view === view) display(supported);
-    return { mode: supported };
+    if (workspace !== currentWorkspace || workspace.view !== view) return { mode: 'inline' };
+    display(mode === 'fullscreen' || workspaceLayout.mode === 'full' ? 'side' : 'inline');
+    return { mode: workspaceLayout.mode === 'inline' ? 'inline' : 'fullscreen' };
   };
   bridge.onmessage = async ({ content }) => {
     if (workspace === currentWorkspace && workspace.view === view) {
@@ -849,6 +852,7 @@ function enablePanelResizing(preferences, save) {
   }
 
   render();
+  layout.addEventListener('layoutchange', render);
   new ResizeObserver(render).observe(layout);
 }
 
