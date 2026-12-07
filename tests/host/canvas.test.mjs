@@ -50,7 +50,7 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   const toolbar = ribbon.getByRole('region', { name: 'Canvas tools' });
   for (const name of ['Move', 'Brush', 'Line', 'Region', 'Pan', 'Curve', 'Freeform', 'Arrow', 'Rectangle', 'Ellipse']) {
     const control = toolbar.getByRole('button', { name, exact: true });
-    assert.equal((await control.textContent()).trim(), name);
+    assert.equal((await control.textContent()).trim(), ['Move', 'Brush', 'Freeform'].includes(name) ? name : '');
     await control.locator('svg').waitFor();
   }
   await card.getByRole('button', { name: 'Full screen' }).click();
@@ -638,6 +638,26 @@ test('File examples open independent SVG projects and export an animated GIF', {
     if (name === 'File') await panel.getByRole('button', { name: 'Back to drawing' }).click();
   }
   assert.ok(commandCount >= 120);
+  await tab('Home').click();
+  const home = ribbon.getByRole('tabpanel', { name: 'Home', exact: true });
+  const copy = home.getByRole('button', { name: 'Copy objects', exact: true });
+  assert.equal(await copy.textContent(), 'Copy');
+  assert.equal(await copy.evaluate(button => getComputedStyle(button).flexDirection), 'column');
+  const cut = home.getByRole('button', { name: 'Cut objects', exact: true });
+  assert.equal(await cut.textContent(), '');
+  assert.match(await cut.getAttribute('title'), /^Cut objects/);
+  await tab('Draw').click();
+  const draw = ribbon.getByRole('tabpanel', { name: 'Draw', exact: true });
+  assert.equal(await draw.getByRole('button', { name: /^(Draw|Paint) Tools$/ }).count(), 0);
+  const line = draw.getByRole('button', { name: 'Line', exact: true });
+  assert.equal(await line.textContent(), '');
+  await line.click();
+  assert.equal(await line.getAttribute('aria-pressed'), 'true');
+  await draw.getByRole('button', { name: 'More Shapes', exact: true }).click();
+  const moreShapes = card.getByRole('dialog', { name: 'More Shapes' });
+  await moreShapes.getByRole('button', { name: 'Triangle', exact: true }).waitFor();
+  assert.equal(await moreShapes.getByRole('button', { name: /^(Rectangle|Ellipse)$/ }).count(), 0);
+  await moreShapes.getByRole('button', { name: 'Close', exact: true }).click();
   await tab('Picture').dblclick();
   await ribbon.getByRole('tabpanel', { name: 'Picture' }).waitFor({ state: 'hidden' });
   await tab('Picture').click();
@@ -706,7 +726,8 @@ test('File examples open independent SVG projects and export an animated GIF', {
   await card.getByRole('dialog').getByRole('button', { name: 'Apply', exact: true }).click();
   await card.getByRole('dialog').waitFor({ state: 'hidden' });
   await tab('Insert').click();
-  await main.getByRole('button', { name: 'Insert diamond', exact: true }).click();
+  await main.getByRole('button', { name: 'Shapes', exact: true }).click();
+  await card.getByRole('dialog', { name: 'Shapes', exact: true }).getByRole('button', { name: 'Insert diamond', exact: true }).click();
   await example('Coastal Motion Study');
   await card.getByRole('button', { name: 'coastal-field-day •', exact: true }).click();
   await card.getByRole('button', { name: 'Diamond Diamond', exact: true }).waitFor();

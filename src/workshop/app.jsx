@@ -27,7 +27,7 @@ const kinds = [Kind.Rectangle, Kind.Ellipse, Kind.Triangle, Kind.Star, Kind.Arro
 const canvasToolIcons = { Move: 'pointer', Region: 'region', Pan: 'pan', Brush: 'brush', Line: 'line',
   Curve: 'curve', Freeform: 'freeform', Arrow: 'arrow', Rectangle: 'rectangle', Ellipse: 'ellipse', Nodes: 'nodes' };
 const dragShapes = Object.fromEntries(kinds.filter(kind => kind !== Kind.Arrow).map(kind => [kindNames[kind], kind]));
-const drawingTools = ['Move', 'Region', 'Pan', 'Brush', 'Line', 'Curve', 'Freeform', 'Arrow', 'Rectangle', 'Ellipse'];
+const drawingTools = ['Move', 'Brush', 'Region', 'Pan', 'Line', 'Curve', 'Freeform', 'Arrow', 'Rectangle', 'Ellipse'];
 const freshHistory = source => {
   const project = parseProject(source);
   return { current: { project: { ...project, Layers: objectOrder(project).map(index => project.Layers[index]) },
@@ -1290,7 +1290,6 @@ function Workshop() {
   const command = (label, icon, run, unavailable = '') => ({ label, icon, run, unavailable });
   const inspect = (label, icon, section, unavailable = needsLayer, field) => command(label, icon, () => showInspector(section, field), unavailable);
   const dialogCommand = (label, icon, dialogName = label) => command(label, icon, () => beginDialog(dialogName));
-  const drawing = (label, icon) => command('Draw ' + label.toLowerCase(), icon, () => setEditorTool(label));
   const gallery = (title, icon, unavailable = needsLayer) => command(title, icon, () => showCatalog('preset', title, icon), unavailable);
   const template = (title, categories) => command(title, 'templates', () => showCatalog('examples', title, null, categories));
   const artwork = title => command(title, 'gallery', () => showCatalog('artwork', title), layerLimit);
@@ -1319,7 +1318,7 @@ function Workshop() {
       gallery('3-D Text', 'depth', needsText), gallery('Designer Text', 'effects', needsText)
     ] },
     { id: 'crop', label: 'Crop & size', actions: [
-      maskCommand('Cut Out', 'cut', 'cutout'), maskCommand('Crop by Shape', 'crop', 'keep'), maskCommand('Erase', 'erase', 'erase'),
+      maskCommand('Cut Out', 'cut', 'cutout'), maskCommand('Crop by Shape', 'crop', 'keep'), maskCommand('Erase by Shape', 'erase', 'erase'),
       dialogCommand('Canvas size and crop', 'resize'), inspect('Rotate', 'rotate', 'opacity', needsLayer, 'Angle (°)'), inspect('Flip', 'flip', 'transform')
     ] },
     { id: 'templates', label: 'Templates', actions: [
@@ -1327,10 +1326,6 @@ function Workshop() {
       template('Business Graphics', ['Business']), template('Cards', ['Cards']), ...artworkCommands
     ] },
     { id: 'draw', label: 'Draw & paint', actions: [
-      command('Shapes', 'shape', () => showCatalog('shapes', 'Shapes', 'shape'), layerLimit),
-      command('AutoShapes', 'gallery', () => showCatalog('shapes', 'AutoShapes', 'shape'), layerLimit),
-      command('Draw Tools', 'curve', () => showCatalog('draw', 'Draw Tools', 'curve')),
-      command('Paint Tools', 'brush', () => setEditorTool('Brush')),
       gallery('Photo Stamps', 'stamps', ''), gallery('Artistic Brushes', 'brush', '')
     ] },
     { id: 'fill', label: 'Fill', actions: [
@@ -1348,7 +1343,7 @@ function Workshop() {
       inspect('Correct Tint', 'tint', 'photo', needsImage, 'Tint'), inspect('Blur and Sharpen', 'blur', 'photo', needsImage, 'Blur / sharpen'),
       repairCommand('Fix Red Eye', 'eye', 'red-eye'), repairCommand('Remove Dust', 'dust', 'dust'),
       repairCommand('Remove Scratch', 'scratch', 'scratch'), repairCommand('Clone', 'clone', 'clone'),
-      repairCommand('Smudge', 'smudge', 'smudge'), repairCommand('Erase', 'erase', 'erase')
+      repairCommand('Smudge', 'smudge', 'smudge'), repairCommand('Erase with Brush', 'erase', 'erase')
     ] },
     { id: 'effects', label: 'Effects', actions: [
       inspect('Shadow', 'shadow', 'shadow'), inspect('Transparency', 'opacity', 'opacity', needsLayer, 'Opacity (%)'),
@@ -1371,7 +1366,7 @@ function Workshop() {
   const exportImageCommand = dialogCommand('Export image', 'output');
   const visual = (label, mode) => command(label, 'gallery', () => showCatalog(mode, label), mode === 'insert' ? layerLimit : '');
   const allPictures = mode => dialogCommand(mode, 'window');
-  const pictureSetup = dialogCommand('Picture Setup', 'settings', 'Canvas size and crop');
+  const replaceImage = command('Replace', 'retouch', () => replaceInput.current.click(), needsImage);
   const copyFormatting = () => {
     copiedFormat.current = { Appearance: layer.Appearance, Color: layer.Color, Effects: layer.Effects,
       Typography: layer.Typography, FontSize: layer.FontSize };
@@ -1391,7 +1386,7 @@ function Workshop() {
   const digitalCamera = command('Digital Camera', 'camera', () => captureInput.current.click());
   const printLayout = dialogCommand('Print and reprints', 'print', 'Print layout');
   const cutLayers = command('Cut objects', 'scissors', () => copy(true), needsLayer);
-  const copyLayers = command('Copy objects', 'clone', () => copy(), needsLayer);
+  const copyLayers = command('Copy objects', 'copy', () => copy(), needsLayer);
   const pasteLayers = command('Paste editable objects', 'paste', () => paste(), layerBlocked ?
     'Select a visible, unlocked layer.' : clipboard.current.length ? '' : 'Copy an object first.');
   const contextHelpCommand = command('What’s This?', 'help', () => {
@@ -1410,14 +1405,13 @@ function Workshop() {
       exportImageCommand, ribbon.output[0], ribbon.output[1], ribbon.output[2],
       command('Export open projects', 'batch', () => batchExport(documents)),
       command('Export selected files', 'batch', () => batchInput.current.click()), command('Export a folder', 'batch', () => folderInput.current.click()),
-      command('Web preview', 'web', previewCommand.run), printLayout, pictureSetup,
-      dialogCommand('Picture properties', 'info'), dialogCommand('Find open pictures', 'search'), dialogCommand('Format support', 'info'),
+      printLayout, dialogCommand('Picture properties', 'info'),
       command('Paste project data', 'file', () => { setTransferInput(''); beginDialog('Paste project data'); }),
       command('Close picture', 'close', () => active.saved === project ? closeDocument() : beginDialog('Close picture'))
     ]],
     ['Edit', [
-      command('Undo edit', 'rotate', () => travel('before'), history.before.length ? '' : 'There are no earlier edits.'),
-      command('Redo edit', 'rotate', () => travel('after'), history.after.length ? '' : 'There are no later edits.'),
+      command('Undo edit', 'undo', () => travel('before'), history.before.length ? '' : 'There are no earlier edits.'),
+      command('Redo edit', 'redo', () => travel('after'), history.after.length ? '' : 'There are no later edits.'),
       copyLayers, cutLayers, pasteLayers,
       command('Paste as a bitmap', 'retouch', pasteRendered, layerBlocked ?
         'Select a visible, unlocked layer.' : clipboard.current.length ? '' : 'Copy an object first.'),
@@ -1425,7 +1419,7 @@ function Workshop() {
         const source = clipboard.current;
         run(() => replace(selectionProject({ ...project, Layers: source }, source.map((_, index) => index)), 'pasted-picture'));
       }, clipboard.current.length ? '' : 'Copy an object first.'),
-      command('Duplicate', 'clone', duplicate, needsLayer), command('Delete Selection', 'erase', removeLayer, needsLayer),
+      command('Duplicate', 'clone', duplicate, needsLayer), command('Delete Selection', 'delete', removeLayer, needsLayer),
       command('Rasterize selection as copy', 'retouch', flatten, needsLayer),
       command('Select all', 'pointer', () => selectIndices(layers.map((_, index) => index))),
       command('Select in background', 'crop', () => selectIndices(layers.flatMap((item, index) => item.X < project.Width && item.Y < project.Height &&
@@ -1450,20 +1444,15 @@ function Workshop() {
       command(snap ? 'Disable Snap to Grid' : 'Enable Snap to Grid', 'texture', () => setSnap(value => !value)),
       command(play ? 'Pause animation' : 'Play animation', 'motion', () => setPlay(value => !value)),
       dialogCommand('Background and guides', 'settings'), dialogCommand('Ribbon settings', 'settings'),
-      dialogCommand('Preferences', 'settings'), dialogCommand('Shortcuts', 'help')
+      dialogCommand('Preferences', 'settings')
     ]],
     ['Insert', [textCommand, command('From File', 'open', () => photoInput.current.click(), layerLimit), visual('Visual Insert', 'insert'),
       ...artworkCommands, ...shapes, ribbon.web[5]]],
     ['Format', [...ribbon.text.slice(1), ...ribbon.fill, ...ribbon.edge, ribbon.web[3], backgroundCommand, formatPainter, copyFormat, applyFormat]],
-    ['Tools', [
-      command('Select', 'pointer', () => setEditorTool('Move')), command('Select Region', 'crop', () => setEditorTool('Region')),
-      ...ribbon.draw, ...ribbon.crop.slice(0, 3), ...ribbon.retouch.slice(0, -1),
-      command('Replace', 'retouch', () => replaceInput.current.click(), needsImage), dialogCommand('Options', 'settings', 'Preferences')
-    ]],
     ['Effects', [...ribbon.effects, ...ribbon.web, inspect('Effects stack', 'effects', 'effects')]],
     ['Arrange', [
       command('Group selection', 'clone', () => groupSelection(), selection.length < 2 ? 'Select at least two objects.' : ''),
-      command('Ungroup selection', 'shape', () => groupSelection(true), needsLayer), pictureSetup, inspect('Transform Object', 'resize', 'transform'),
+      command('Ungroup selection', 'shape', () => groupSelection(true), needsLayer), inspect('Transform Object', 'resize', 'transform'),
       command('Bring to front', 'outline', () => reorder(2), needsLayer), command('Send to back', 'outline', () => reorder(-2), needsLayer),
       command('Raise object', 'outline', () => reorder(1), needsLayer), command('Lower object', 'outline', () => reorder(-1), needsLayer),
       rotateCommand('Rotate 90° right', 90), rotateCommand('Rotate 90° left', -90),
@@ -1516,61 +1505,71 @@ function Workshop() {
   const commands = Object.fromEntries(commandCatalog);
   const group = (label, actions, controls) => ({ label, actions, controls });
   const tab = (id, label, groups) => ({ id, label, groups });
+  const withCaption = (item, caption) => ({ ...item, caption });
+  const iconOnly = item => withCaption(item, '');
   const quick = [
     dialogCommand('New', 'file', 'New canvas'), { ...openFile, label: 'Open' },
     dialogCommand('Save', 'save', 'Save project'), { ...exportImageCommand, label: 'Export' },
-    { ...commands.Edit[0], label: 'Undo', icon: 'undo' }, { ...commands.Edit[1], label: 'Redo', icon: 'redo' }
+    { ...commands.Edit[0], label: 'Undo' }, { ...commands.Edit[1], label: 'Redo' }
   ];
   const fileGroups = [
     group('New and open', [
-      ...commands.File.slice(0, 6), template('Open Examples')
+      withCaption(commands.File[0], 'New'), commands.File[1], withCaption(openFile, 'Open'),
+      ...commands.File.slice(3, 6), template('Open Examples')
     ]),
-    group('Save and export', commands.File.slice(6, 16)),
+    group('Save and export', [withCaption(save, 'Save'), ...commands.File.slice(7, 16)]),
     group('Print and manage', [...commands.File.slice(16), command('Print Preview', 'pagePreview', () => previewOutput('print', print))]),
     ...(recent.length ? [group('Recent files', recent.map(file => command(file.name, 'open', () => importFile(file, false))))] : [])
   ];
   const tabs = [
     tab('home', 'Home', [
-      group('Clipboard', commands.Edit.slice(2, 7)),
-      group('History', [...commands.Edit.slice(0, 2), commands.Edit.at(-1)]),
-      group('Selection', [...commands.Tools.slice(0, 2), ...commands.Edit.slice(10, 13)]),
-      group('Objects', commands.Edit.slice(7, 10)),
-      group('Formatting', [formatPainter, copyFormat, applyFormat, { ...ribbon.fill[0], label: 'Fill Color' }])
+      group('Clipboard', [withCaption(pasteLayers, 'Paste'), withCaption(copyLayers, 'Copy'), iconOnly(cutLayers),
+        withCaption(commands.Edit[5], 'Paste as bitmap'), withCaption(commands.Edit[6], 'Paste as picture')]),
+      group('History', [...commands.Edit.slice(0, 2).map(iconOnly), withCaption(commands.Edit.at(-1), 'History')]),
+      group('Selection', commands.Edit.slice(10, 13)),
+      group('Objects', [commands.Edit[7], iconOnly(commands.Edit[8]), withCaption(commands.Edit[9], 'Rasterize copy')]),
+      group('Formatting', [formatPainter, copyFormat, withCaption(applyFormat, 'Apply Format')])
     ]),
     tab('insert', 'Insert', [
-      group('Artwork', commands.Insert.slice(0, 5)),
-      group('Shapes', [...ribbon.draw.slice(0, 2), ...shapes]),
-      group('Links', [ribbon.web[5]])
+      group('Artwork', [withCaption(textCommand, 'Text'), withCaption(commands.Insert[1], 'Photo'), ...commands.Insert.slice(2, 5)]),
+      group('Shapes', [command('Shapes', 'shape', () => showCatalog('shapes', 'Shapes', 'shape'), layerLimit)]),
+      group('Links', [iconOnly(ribbon.web[5])])
     ]),
     tab('draw', 'Draw', [
-      group('Canvas tools', drawingTools.map(name => ({ ...canvasTool(name), pressed: tool === name }))),
-      group('Drawing', [{ ...canvasTool('Nodes'), label: 'Edit path nodes' },
-        command('Draw AutoShapes', 'shape', () => showCatalog('draw-shapes', 'Draw AutoShapes', 'shape'), layerLimit),
-        ...ribbon.draw.slice(2)]),
+      group('Canvas tools', drawingTools.map(name => ({
+        ...withCaption(canvasTool(name), ['Move', 'Brush', 'Freeform'].includes(name) ? name : ''), pressed: tool === name
+      }))),
+      group('Paths and shapes', [iconOnly({ ...canvasTool('Nodes'), label: 'Edit path nodes', pressed: tool === 'Nodes' }),
+        command('More Shapes', 'shape', () => showCatalog('draw-shapes', 'More Shapes', 'shape'), layerLimit)]),
+      group('Brush presets', ribbon.draw),
       group('Brush settings', [], penControls)
     ]),
     tab('text', 'Text', [
-      group('Insert and style', ribbon.text), group('Text controls', [], fontControls)
+      group('Insert and style', [withCaption(textCommand, 'Text'), ...ribbon.text.slice(1)]), group('Text controls', [], fontControls)
     ]),
     tab('design', 'Design', [
-      group('Templates', ribbon.templates), group('Background', [backgroundCommand, ribbon.fill[1], pictureSetup])
+      group('Templates', ribbon.templates.slice(0, 4)), group('Background', [withCaption(backgroundCommand, 'Background')])
     ]),
     tab('format', 'Format', [
       group('Fill', ribbon.fill), group('Edges', ribbon.edge),
-      group('Styles', [ribbon.web[3], formatPainter, copyFormat, applyFormat])
+      group('Styles', [ribbon.web[3]])
     ]),
     tab('picture', 'Picture', [
-      group('Crop and size', [...ribbon.crop, commands.Tools.at(-2)]),
-      group('Corrections', ribbon.retouch.slice(0, 3)), group('Repair', ribbon.retouch.slice(3))
+      group('Crop and size', [...ribbon.crop.slice(0, 3),
+        withCaption(ribbon.crop[3], 'Canvas Size'), ...ribbon.crop.slice(4), replaceImage]),
+      group('Corrections', [withCaption(ribbon.retouch[0], 'Brightness / Contrast'), withCaption(ribbon.retouch[1], 'Tint'), ribbon.retouch[2]]),
+      group('Repair', ribbon.retouch.slice(3))
     ]),
     tab('effects', 'Effects', [
       group('Appearance', ribbon.effects.slice(0, 4)), group('Presets and depth', ribbon.effects.slice(4)),
       group('Light and surface', [...ribbon.web.slice(0, 3), commands.Effects.at(-1)])
     ]),
     tab('arrange', 'Arrange', [
-      group('Group and transform', commands.Arrange.slice(0, 4)), group('Order', commands.Arrange.slice(4, 8)),
-      group('Rotate and flip', commands.Arrange.slice(8, 12)),
-      group('Align', commands.Arrange.slice(12), <Choice label="Align relative to" value={relative} change={setRelative} options={['canvas','selection']} />)
+      group('Group and transform', commands.Arrange.slice(0, 3).map((item, index) => withCaption(item, ['Group', 'Ungroup', 'Transform'][index]))),
+      group('Order', commands.Arrange.slice(3, 7)),
+      group('Rotate and flip', commands.Arrange.slice(7, 11)),
+      group('Align', commands.Arrange.slice(11).map(item => withCaption(item, item.label.slice('Align '.length))),
+        <Choice label="Align relative to" value={relative} change={setRelative} options={['canvas','selection']} />)
     ]),
     tab('publish', 'Publish', [
       group('Web and animation', ribbon.web.slice(5)), group('Output', [...ribbon.output, exportImageCommand])
@@ -1580,7 +1579,7 @@ function Workshop() {
       group('Workspace', [commands.View[5], ...commands.View.slice(7, 12), commands.View[13]]),
       group('Animation', [commands.View[12]]),
       group('Windows', commands.Window),
-      group('Settings', [...commands.View.slice(14), commands.Tools.at(-1)])
+      group('Settings', commands.View.slice(14))
     ]),
     tab('help', 'Help', [group('Canvas Workshop', commands.Help)])
   ];
@@ -1833,16 +1832,13 @@ function Workshop() {
     {dialog === 'Catalog' && ['open','insert'].includes(catalog?.type) && <VisualBrowser title={catalog.title}
       accept={(catalog.type === 'open' ? '.canvaswork,' : '') + photoTypes} close={closeDialog}
       choose={file => { closeDialog(); importFile(file, catalog.type === 'insert'); }} />}
-    {dialog === 'Catalog' && ['shapes','draw'].includes(catalog?.type) && <Dialog title={catalog.title} close={closeDialog}>
+    {dialog === 'Catalog' && catalog?.type === 'shapes' && <Dialog title={catalog.title} close={closeDialog}>
       <div className="catalog-grid">
-        {(catalog.type === 'shapes' ? shapes : [
-          drawing('Line', 'edit'), drawing('Curve', 'curve'), drawing('Freeform', 'shape'),
-          command('Edit path nodes', 'curve', () => setEditorTool('Nodes'), layer?.Kind === Kind.Stroke ? '' : 'Select a drawing layer first.')
-        ]).map(item => <CommandButton key={item.label} command={item} onRun={closeDialog} />)}
+        {shapes.map(item => <CommandButton key={item.label} command={item} onRun={closeDialog} />)}
       </div>
     </Dialog>}
     {dialog === 'Catalog' && catalog?.type === 'draw-shapes' && <Dialog title={catalog.title} close={closeDialog}>
-      <div className="catalog-grid">{Object.entries(dragShapes).map(([name, kind]) =>
+      <div className="catalog-grid">{Object.entries(dragShapes).filter(([name]) => !drawingTools.includes(name)).map(([name, kind]) =>
         <button type="button" key={name} onClick={() => { setEditorTool(name); closeDialog(); }}>
           <LayerThumbnail layer={{ Kind: kind }} />{name}
         </button>)}</div>

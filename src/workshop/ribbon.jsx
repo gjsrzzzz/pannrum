@@ -71,6 +71,8 @@ const artwork = {
   pagePreview: ['M5 3h10l3 3v6M5 3v17h5', 'M16 12a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zm3 6 3 3'],
   scissors: ['M9 10 20 4M9 14l11 6M9 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm0 4a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', 'M13 12h.1'],
   paste: ['M9 5V3h6v5H9zM9 5H5v16h14V5h-4', 'M8 13h8m-8 4h5'],
+  copy: ['M8 8h12v13H8zM4 16V3h12v2', 'M11 12h6m-6 4h6'],
+  delete: ['M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14', 'M10 11v6m4-6v6'],
   arrange: ['M4 9v11h11v-4M9 4h11v11H9z', 'M13 11l3-3m-3 0h3v3'],
   arrow: ['M4 20 19 5', 'M11 5h8v8'],
   rectangle: ['M4 6h16v12H4z', 'M4 6h.1m15.9 12h.1'],
@@ -212,7 +214,7 @@ export function Ribbon({ tabs, file, collapsed, setCollapsed, disabled }) {
           <h2>File</h2>
         </div>
         <div className="ribbon-file-groups">{file.map(group =>
-          <RibbonGroup key={group.label} group={group} disabled={disabled} onRun={() => close()} />)}</div>
+          <RibbonGroup key={group.label} group={group} disabled={disabled} inFile onRun={() => close()} />)}</div>
       </>}
     </div>
     {tabs.map(tab => <div key={tab.id} id={tabId(tab.id + '-panel')} role="tabpanel" aria-labelledby={tabId(tab.id)}
@@ -223,13 +225,21 @@ export function Ribbon({ tabs, file, collapsed, setCollapsed, disabled }) {
   </section>;
 }
 
-function RibbonGroup({ group, disabled, onRun }) {
+function RibbonGroup({ group, disabled, inFile, onRun }) {
   return <section className="ribbon-group" aria-label={group.label}>
     <div className="ribbon-commands">
       {group.controls}
-      {group.actions?.map((item, index) => <FlatButton key={item.label + ':' + index} className="ribbon-command"
-        icon={item.icon} aria-pressed={item.pressed} disabled={disabled || Boolean(item.unavailable)}
-        title={item.unavailable || item.label} onClick={() => { onRun?.(); item.run(); }}>{item.label}</FlatButton>)}
+      {group.actions?.map((item, index) => {
+        const iconOnly = item.caption === '';
+        const layout = inFile ? '' : iconOnly ? ' ribbon-command-icon' : ' ribbon-command-tile';
+        return <FlatButton key={item.label + ':' + index} className={'ribbon-command' + layout}
+          icon={item.icon} aria-label={item.label} aria-pressed={item.pressed}
+          disabled={disabled || Boolean(item.unavailable)}
+          title={item.unavailable ? item.label + ' — ' + item.unavailable : item.label}
+          onClick={() => { onRun?.(); item.run(); }}>
+          {!iconOnly && <span>{item.caption ?? item.label}</span>}
+        </FlatButton>;
+      })}
     </div>
     <h3>{group.label}</h3>
   </section>;
