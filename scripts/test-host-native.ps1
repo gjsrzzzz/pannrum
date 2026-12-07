@@ -13,6 +13,7 @@ $nativeProcess = Start-Process -FilePath (Join-Path $taskRoot 'desktop-dist/Pann
 try {
   node --test --test-name-pattern='packaged Tauri' tests/host/canvas.test.mjs
   if ($LASTEXITCODE -ne 0) { throw 'The packaged Pannrum test failed.' }
+  if (-not $nativeProcess.WaitForExit(15000)) { throw 'The in-app close button did not shut down Pannrum.' }
 } finally {
   Stop-Process -Id $nativeProcess.Id -ErrorAction SilentlyContinue
 }

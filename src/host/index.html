@@ -1,5 +1,10 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pannrum</title><link rel="icon" href="/favicon.ico" type="image/x-icon"><link rel="stylesheet" href="/host.css"></head><body>
-<header><strong>Pannrum - Local Chat</strong><nav><button id="plugins-button">Plugins &amp; skills</button><button id="settings-button">AI connections</button></nav></header>
+<header data-tauri-drag-region><strong data-tauri-drag-region>Pannrum - Local Chat</strong><nav>
+ <button id="plugins-button">Plugins &amp; skills</button><button id="settings-button">AI connections</button>
+ <button id="close-window" type="button" aria-label="Close Pannrum" title="Close Pannrum" hidden>
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+ </button>
+</nav></header>
 <div id="layout"><aside id="sidebar"><div class="sidebar-heading" role="group" aria-labelledby="chats-heading">
   <h2 id="chats-heading">Chats</h2>
   <button id="new-chat" type="button" aria-label="New chat" title="New chat" disabled>

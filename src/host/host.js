@@ -603,6 +603,23 @@ messageInput.onkeyup = event => {
 $('new-chat').onclick = guarded(createChat);
 $('display-mode').onclick = () => display(document.body.classList.contains('fullscreen') ? 'inline' : 'fullscreen');
 $('close-app').onclick = guarded(() => { if (!running) return closeApp(); });
+const desktopWindow = window.__TAURI__?.window?.getCurrentWindow();
+if (desktopWindow) {
+  const closeWindow = $('close-window');
+  closeWindow.hidden = false;
+  document.body.classList.add('desktop');
+  closeWindow.onclick = guarded(async () => {
+    closeWindow.disabled = true;
+    try {
+      const workspace = currentWorkspace;
+      if (workspace) {
+        await captureCanvas(workspace.view);
+        await rememberWorkspace(workspace);
+      }
+      await desktopWindow.close();
+    } finally { closeWindow.disabled = false; }
+  });
+}
 $('mode').onchange = guarded(() => api('/api/host/mode', { mode: $('mode').value }));
 const openAIEndpoint = 'https://api.openai.com/v1/responses';
 const defaultModel = 'gpt-6-luna';

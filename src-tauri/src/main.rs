@@ -48,6 +48,7 @@ fn main() {
             app.manage(Engine(Mutex::new(Some(child))));
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed))
                 .title("Pannrum").inner_size(1440.0, 940.0).min_inner_size(900.0, 650.0)
+                .decorations(false)
                 .build()?;
             Ok(())
         })

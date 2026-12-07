@@ -766,8 +766,17 @@ test('the packaged Tauri WebView opens and edits the embedded card', { skip: !pr
     const page = context.pages()[0] ?? await context.waitForEvent('page');
     await page.waitForURL(/127\.0\.0\.1/);
     await context.route('**/*', route => /^(http:\/\/127\.0\.0\.1:|blob:|data:)/.test(route.request().url()) ? route.continue() : route.abort());
+    const close = page.getByRole('button', { name: 'Close Pannrum' });
+    await close.waitFor();
+    assert.equal(await page.evaluate(() => window.__TAURI__.window.getCurrentWindow().isDecorated()), false);
     await exerciseCanvas(page, { downloads: false });
+    await page.getByRole('button', { name: 'Full screen', exact: true }).click();
+    await page.getByRole('button', { name: 'Exit full screen', exact: true }).click();
     if (process.env.PANNRUM_TEST_SCREENSHOT)
       await page.screenshot({ path: process.env.PANNRUM_TEST_SCREENSHOT });
+    await Promise.all([
+      page.waitForEvent('close', { timeout: 15_000 }),
+      close.click().catch(error => { if (!page.isClosed()) throw error; })
+    ]);
   } finally { await browser.close(); }
 });
