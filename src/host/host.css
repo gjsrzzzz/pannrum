@@ -149,5 +149,39 @@ body[data-workspace-view=full] .minimized #floating-controls { margin: 0; }
 
 .typescript-source-button { display: inline-grid; place-items: center; vertical-align: middle; padding: 2px; margin-inline-start: 6px; border: 1px solid transparent; background: transparent; color: inherit; }
 .typescript-source-button:hover, .typescript-source-button:focus-visible { border-color: currentColor; }
-#typescript-dialog { width: min(720px, calc(100vw - 32px)); }
-#typescript-source { max-height: 60vh; overflow: auto; background: #f4f6fa; color: #243348; padding: 12px; border-radius: 6px; cursor: text; user-select: text; }
+#typescript-dialog {
+  width: 80vw;
+  height: 80vh;
+  max-width: none;
+  max-height: none;
+  box-sizing: border-box;
+  padding: 18px;
+  overflow: hidden;
+}
+#typescript-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 12px;
+}
+#typescript-heading, #typescript-dialog .actions { margin: 0; }
+#typescript-source {
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  overflow: auto;
+  background: #f4f6fa;
+  color: #243348;
+  padding: 14px;
+  border: 1px solid #dce2ec;
+  border-radius: 8px;
+  font: 14px/1.6 ui-monospace, Consolas, monospace;
+  tab-size: 2;
+  user-select: text;
+}
+#typescript-source code { font: inherit; }
+#typescript-source .hljs-keyword, #typescript-source .hljs-literal { color: #8033a1; }
+#typescript-source .hljs-string, #typescript-source .hljs-regexp { color: #12613b; }
+#typescript-source .hljs-number { color: #9c4711; }
+#typescript-source .hljs-title, #typescript-source .hljs-attr, #typescript-source .hljs-built_in,
+#typescript-source .hljs-type { color: #1357a0; }
+#typescript-source .hljs-comment { color: #556983; font-style: italic; }

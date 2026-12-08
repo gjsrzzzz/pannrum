@@ -1,3 +1,4 @@
+import { createTypeScriptViewer } from './typescript-viewer.js';
 import { AppBridge, PostMessageTransport } from '@modelcontextprotocol/ext-apps/app-bridge';
 import { findPluginCommand } from './plugin-command.js';
 import { createWorkspaceLayout } from './workspace-layout.js';
@@ -75,21 +76,19 @@ function bubble(role, text, query) {
   item.append(author, content); if (query) item.append(querySummary(query));
   $('messages').append(item); item.scrollIntoView({ block: 'end' }); return { item, content };
 }
+const showTypeScript = createTypeScriptViewer($('typescript-dialog'));
+
 function toolActivity({ pluginId, name, source }, before) {
   const line = document.createElement('div');
   line.className = 'tool-event';
   line.append('Using ' + pluginId + ': ' + name);
   if (typeof source === 'string') {
     const button = $('typescript-icon').content.firstElementChild.cloneNode(true);
-    button.onclick = () => {
-      $('typescript-source').textContent = source;
-      $('typescript-dialog').showModal();
-    };
+    button.onclick = () => showTypeScript(source);
     line.append(button);
   }
   if (before) before.before(line); else $('messages').append(line);
 }
-$('typescript-dialog').addEventListener('close', () => { $('typescript-source').textContent = ''; });
 
 function markActiveChat() {
   for (const button of $('history').querySelectorAll('[data-chat-id]'))
