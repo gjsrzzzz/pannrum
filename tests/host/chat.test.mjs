@@ -82,9 +82,10 @@ test('Azure CLI retries a forbidden response with an explicit token audience err
 });
 
 test('Azure CLI shows a forbidden request ID and firewall hint without leaking the provider body', async () => {
-  const audiences = [];
+  const audiences = [], logged = [];
   const chat = new HostChat({
     store: new MemoryKV(), plugins: { tools: async () => ({ tools: [], mapping: {} }) },
+    log: { write: async entry => logged.push(entry) },
     profiles: async () => ({
       id: 'azure-test', endpoint: 'https://sample.openai.azure.com/openai/v1/responses',
       authHeader: 'azure-cli', effort: 'none', model: 'deployment-name',
@@ -99,6 +100,31 @@ test('Azure CLI shows a forbidden request ID and firewall hint without leaking t
     return true;
   });
   assert.deepEqual(audiences, [false]);
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0].status, 403);
+  assert.equal(logged[0].requestId, 'test-request-403');
+  assert.doesNotMatch(JSON.stringify(logged), /private provider text|fixture-token/);
+});
+
+test('non-Azure authorization errors do not expose or log provider response bodies', async () => {
+  const logged = [];
+  const chat = new HostChat({
+    store: new MemoryKV(), plugins: { tools: async () => ({ tools: [], mapping: {} }) },
+    log: { write: async entry => logged.push(entry) },
+    profiles: async () => ({ endpoint: 'https://example.invalid/responses', credential: 'fixture-key', model: 'test' }),
+    fetcher: async () => Response.json({ error: { code: 'Forbidden', message: 'private denial details' } },
+      { status: 403, headers: { 'x-request-id': 'request-403' } })
+  });
+
+  await assert.rejects(chat.send({ message: 'Hello.', pluginIds: [], mode: 'live' }), error => {
+    assert.match(error.message, /HTTP 403 while generating a chat reply/);
+    assert.doesNotMatch(error.message, /private denial details/);
+    return true;
+  });
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0].code, 'Forbidden');
+  assert.equal(logged[0].requestId, 'request-403');
+  assert.doesNotMatch(JSON.stringify(logged), /private denial details|fixture-key/);
 });
 
 test('Responses tool loop preserves reasoning, activates skills, streams and replays exact SHA matches', async t => {
@@ -144,6 +170,90 @@ test('completed tools survive a later API failure and are included when continui
   const input = { chatId: 'failure-chat', pluginIds: ['sample'], message: 'Make an edit', mode: 'live' };
   await assert.rejects(chat.send(input), /HTTP 503/); assert.equal(calls, 1); assert.ok(await store.get('host/pending/failure-chat'));
   await chat.send({ ...input, message: 'What happened?' }); assert.equal(calls, 1); assert.equal(await store.get('host/pending/failure-chat'), undefined);
+});
+
+test('provider validation errors identify the rejected plugin tool and log safe details', async () => {
+  const logged = [];
+  const plugins = {
+    list: () => [{ id: 'sample-plugin', name: 'Sample Editor' }],
+    plugins: new Map([['sample-plugin', { skills: [] }]]),
+    tools: async () => ({
+      tools: [{ type: 'function', name: 'sample_plugin__format_text', parameters: { type: 'object' } }],
+      mapping: { sample_plugin__format_text: { id: 'sample-plugin', name: 'format_text' } }
+    })
+  };
+  const chat = new HostChat({
+    store: new MemoryKV(), plugins, log: { path: 'C:\\logs\\host.log', write: async entry => logged.push(entry) },
+    profiles: async () => ({ endpoint: 'https://example.invalid/responses', credential: 'synthetic-key', model: 'test', authHeader: 'api-key' }),
+    fetcher: async () => Response.json({ error: {
+      code: 'invalid_json_schema', param: 'tools[0].parameters.properties.font.pattern',
+      message: "Invalid schema for function 'sample_plugin__format_text': pattern is not a valid regex"
+    } }, { status: 400, headers: { 'x-request-id': 'request-400' } })
+  });
+
+  await assert.rejects(chat.send({ message: 'Format this.', pluginIds: ['sample-plugin'], mode: 'live' }), error => {
+    assert.match(error.message, /Sample Editor plugin.*format_text.*HTTP 400.*not a valid regex/i);
+    assert.match(error.message, /Details were logged to C:\\logs\\host\.log/);
+    return true;
+  });
+  assert.equal(logged.length, 1);
+  assert.deepEqual({ status: logged[0].status, code: logged[0].code, param: logged[0].param,
+    pluginId: logged[0].pluginId, tool: logged[0].tool, requestId: logged[0].requestId }, {
+    status: 400, code: 'invalid_json_schema', param: 'tools[0].parameters.properties.font.pattern',
+    pluginId: 'sample-plugin', tool: 'format_text', requestId: 'request-400'
+  });
+  assert.doesNotMatch(JSON.stringify(logged), /synthetic-key/);
+});
+
+test('provider validation errors without tool attribution name enabled plugins', async () => {
+  const logged = [];
+  const plugins = {
+    list: () => [{ id: 'sample-plugin', name: 'Sample Editor' }],
+    plugins: new Map([['sample-plugin', { skills: [] }]]),
+    tools: async () => ({ tools: [{ type: 'function', name: 'sample_plugin__read', parameters: { type: 'object' } }],
+      mapping: { sample_plugin__read: { id: 'sample-plugin', name: 'read' } } })
+  };
+  const chat = new HostChat({
+    store: new MemoryKV(), plugins, log: { path: 'host.log', write: async entry => logged.push(entry) },
+    profiles: async () => ({ endpoint: 'https://example.invalid/responses', credential: 'synthetic-key', model: 'test' }),
+    fetcher: async () => Response.json({ error: { message: 'The request could not be validated.' } }, { status: 400 })
+  });
+
+  await assert.rejects(chat.send({ message: 'Read this.', pluginIds: ['sample-plugin'], mode: 'live' }), error => {
+    assert.match(error.message, /HTTP 400.*request could not be validated.*Sample Editor/i);
+    return true;
+  });
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0].pluginId, undefined);
+  assert.doesNotMatch(JSON.stringify(logged), /synthetic-key/);
+});
+
+test('plugin tool exceptions and error results are written to the host log', async () => {
+  for (const failure of ['throw', 'result']) {
+    const logged = [];
+    const plugins = {
+      plugins: new Map([['sample-plugin', { skills: [] }]]),
+      tools: async () => ({ tools: [{ type: 'function', name: 'sample_plugin__read', parameters: { type: 'object' } }],
+        mapping: { sample_plugin__read: { id: 'sample-plugin', name: 'read' } } }),
+      call: async () => {
+        if (failure === 'throw') throw Error('Plugin transport failed.');
+        return { isError: true, content: [{ type: 'text', text: 'Plugin returned an error.' }] };
+      }
+    };
+    let requests = 0;
+    const chat = new HostChat({
+      store: new MemoryKV(), plugins, log: { path: 'host.log', write: async entry => logged.push(entry) },
+      profiles: async () => ({ endpoint: 'https://example.invalid/responses', credential: 'synthetic-key', model: 'test' }),
+      fetcher: async () => Response.json({ status: 'completed', output: requests++ === 0 ? [
+        { type: 'function_call', name: 'sample_plugin__read', call_id: 'read-1', arguments: '{}' }
+      ] : [{ type: 'message', content: [{ type: 'output_text', text: 'Finished.' }] }] })
+    });
+    await chat.send({ message: 'Read this.', pluginIds: ['sample-plugin'], mode: 'live' });
+    assert.equal(logged.length, 1, failure);
+    assert.equal(logged[0].pluginId, 'sample-plugin', failure);
+    assert.equal(logged[0].tool, 'read', failure);
+    assert.match(logged[0].message, failure === 'throw' ? /transport failed/ : /returned an error/);
+  }
 });
 
 test('a tagged Canvas Workshop turn routes the model tool to the active card and waits for its result', async () => {

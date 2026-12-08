@@ -7,6 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { DiskKV } from '../disk.mjs';
 import { PluginManager } from './plugins.mjs';
 import { HostChat, renameChat } from './chat.mjs';
+import { createHostLog } from './log.mjs';
 import { ChatTrash } from './chat-trash.mjs';
 import { ChatWorkspaces } from './workspaces.mjs';
 import { AzureFoundry, azureEndpoint, subscriptionId } from './azure.mjs';
@@ -68,7 +69,8 @@ async function selectedProfile(id) {
   };
   return { ...selected, credential: selected.secret ? await protectCredential(selected.secret, true) : undefined };
 }
-const chat = new HostChat({ store, plugins, profiles: selectedProfile, recordings: path.join(data, 'host', 'ai-recordings') });
+const log = createHostLog(path.join(data, 'host', 'logs', 'host.log'));
+const chat = new HostChat({ store, plugins, profiles: selectedProfile, recordings: path.join(data, 'host', 'ai-recordings'), log });
 const token = randomBytes(32).toString('hex'), cookie = 'localchat_' + token.slice(0, 12);
 const server = http.createServer(async (req, res) => {
   const aborted = new AbortController(); res.on('close', () => aborted.abort());
