@@ -146,3 +146,8 @@ body[data-workspace-view=full] .minimized #floating-controls { margin: 0; }
     grid-template-columns: 0px 0px var(--chat-width, minmax(0, .85fr)) var(--divider-width) minmax(0, 1.2fr);
   }
 }
+
+.typescript-source-button { display: inline-grid; place-items: center; vertical-align: middle; padding: 2px; margin-inline-start: 6px; border: 1px solid transparent; background: transparent; color: inherit; }
+.typescript-source-button:hover, .typescript-source-button:focus-visible { border-color: currentColor; }
+#typescript-dialog { width: min(720px, calc(100vw - 32px)); }
+#typescript-source { max-height: 60vh; overflow: auto; background: #f4f6fa; color: #243348; padding: 12px; border-radius: 6px; cursor: text; user-select: text; }

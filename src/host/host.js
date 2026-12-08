@@ -75,6 +75,22 @@ function bubble(role, text, query) {
   item.append(author, content); if (query) item.append(querySummary(query));
   $('messages').append(item); item.scrollIntoView({ block: 'end' }); return { item, content };
 }
+function toolActivity({ pluginId, name, source }, before) {
+  const line = document.createElement('div');
+  line.className = 'tool-event';
+  line.append('Using ' + pluginId + ': ' + name);
+  if (typeof source === 'string') {
+    const button = $('typescript-icon').content.firstElementChild.cloneNode(true);
+    button.onclick = () => {
+      $('typescript-source').textContent = source;
+      $('typescript-dialog').showModal();
+    };
+    line.append(button);
+  }
+  if (before) before.before(line); else $('messages').append(line);
+}
+$('typescript-dialog').addEventListener('close', () => { $('typescript-source').textContent = ''; });
+
 function markActiveChat() {
   for (const button of $('history').querySelectorAll('[data-chat-id]'))
     button.setAttribute('aria-current', String(button.dataset.chatId === chatId));
@@ -177,7 +193,11 @@ async function loadChat(id) {
   clearComposer();
   if (saved.messages.length) $('messages').replaceChildren();
   else $('messages').replaceChildren($('chat-welcome').content.cloneNode(true));
-  for (const message of saved.messages) bubble(message.role, message.text, message.query);
+  for (const message of saved.messages) {
+    for (const run of message.codeRuns ?? []) toolActivity(run);
+    bubble(message.role, message.text, message.query);
+  }
+  for (const run of saved.pendingCodeRuns ?? []) toolActivity(run);
   if (saved.profileId && [...$('connection').options].some(option => option.value === saved.profileId))
     $('connection').value = saved.profileId;
   if (saved.pendingWarning) $('error').textContent = saved.pendingWarning;
@@ -584,7 +604,7 @@ async function send() {
     const event = async value => {
       if (value.type === 'estimate') tokens = value;
       if (value.type === 'delta') answer.content.textContent += value.text;
-      if (value.type === 'tool') { stage = `Using ${value.pluginId}: ${value.name}`; const line = document.createElement('div'); line.className = 'tool-event'; line.textContent = stage; answer.item.before(line); }
+      if (value.type === 'tool') { stage = `Using ${value.pluginId}: ${value.name}`; toolActivity(value, answer.item); }
       if (value.type === 'app-tool') await callAppTool(workspace, value, codeModeViews);
       if (value.type === 'tool-result' && !value.app) {
         if (value.resourceUri) await openPlugin(workspace, value.pluginId, value);

@@ -115,10 +115,14 @@ export class HostChat {
     // Unanswered user turns from failed calls are not included in provider history.
     const items = [...(pending?.items ?? old.items), ...(pending ? [{ role: 'system', content: pending.warning }] : []), { role: 'user', content: prompt }];
     const metrics = { model: simulated ? 'Local simulation' : profile.model, source: simulated ? 'simulated' : mode, durationMs: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cachedInputTokens: 0, calls: 0, estimatedInputTokens: 0, estimatedOutputTokens: 0 };
-    const start = performance.now(), events = []; let reply = '';
+    const start = performance.now(), events = [], codeRuns = [...(pending?.codeRuns ?? [])]; let reply = '';
     let azureCredential, alternateAudience = false;
     const executeTool = async (tool, args, deferResult = false) => {
-      emit({ type: 'tool', pluginId: tool.id, name: tool.name, status: 'running' });
+      const source = tool.run && typeof args?.source === 'string' && args.source.trim() &&
+        Buffer.byteLength(args.source) <= 65_536 ? args.source : undefined;
+      const activity = { pluginId: tool.id, name: tool.name, source };
+      if (source !== undefined) codeRuns.push(activity);
+      emit({ type: 'tool', ...activity, status: 'running' });
       const result = await (tool.run ? tool.run(args, callApp, signal)
         : tool.app ? callApp(tool.id, tool.name, args, tool.resourceUri) : this.plugins.call(tool.id, tool.name, args));
       if (result.isError) {
@@ -251,11 +255,11 @@ export class HostChat {
       // Durable tool-call ledger survives later provider failures. Avoid replaying actions silently.
       const storedItems = items.map(item => item.type === 'function_call' && mapping[item.name]?.run
         ? { ...item, arguments: '{}' } : item);
-      await this.store.put('host/pending/' + chatId, { at: new Date().toISOString(), events, items: storedItems, warning: 'Some local tools may already have completed. Read current plugin state before retrying.' });
+      await this.store.put('host/pending/' + chatId, { at: new Date().toISOString(), events, items: storedItems, ...(codeRuns.length && { codeRuns }), warning: 'Some local tools may already have completed. Read current plugin state before retrying.' });
     }
     if (!reply) throw Error('Stopped after ten model rounds. Completed local actions remain saved; review the plugin before continuing.');
     metrics.durationMs = Math.round(performance.now() - start);
-    const messages = [...old.messages, { role: 'user', text: message }, { role: 'assistant', text: reply, query: metrics, events }];
+    const messages = [...old.messages, { role: 'user', text: message }, { role: 'assistant', text: reply, query: metrics, events, ...(codeRuns.length && { codeRuns }) }];
     const storedItems = items.map(item => item.type === 'function_call' && mapping[item.name]?.run
       ? { ...item, arguments: '{}' } : item);
     const saved = await this.store.transaction(async tx => {

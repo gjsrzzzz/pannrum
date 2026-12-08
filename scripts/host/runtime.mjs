@@ -156,7 +156,7 @@ const server = http.createServer(async (req, res) => {
       if ((await trash.entries()).some(chat => chat.id === id)) throw Error('Restore this chat from the Recycle Bin first.');
       const saved = await savedChat(id), pending = await store.get('host/pending/' + id);
       response = json({ ...(saved ? { id, messages: saved.messages, title: saved.title, pluginIds: saved.pluginIds, skillIds: saved.skillIds,
-        profileId: saved.profileId, uiContext: saved.uiContext } : { id, messages: [] }), pendingWarning: pending?.warning });
+        profileId: saved.profileId, uiContext: saved.uiContext } : { id, messages: [] }), pendingWarning: pending?.warning, pendingCodeRuns: pending?.codeRuns });
     } else if (url.pathname === '/api/host/history/workspace') {
       const id = url.searchParams.get('id');
       if (!/^[\w-]{8,80}$/.test(id ?? '')) throw Error('Invalid chat ID.');
