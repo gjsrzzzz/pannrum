@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pannrum</title><link rel="icon" href="/favicon.ico" type="image/x-icon"><link rel="stylesheet" href="/host.css"></head><body>
-<header data-tauri-drag-region><strong data-tauri-drag-region>Pannrum - Local Chat</strong><nav>
- <button id="plugins-button">Plugins &amp; skills</button><button id="settings-button">AI connections</button>
+<header><strong>Pannrum - Local Chat</strong><nav>
+ <button id="plugins-button">Plugins &amp; skills</button><button id="settings-button">AI connections</button><button id="logs-button">View logs</button>
 </nav></header>
 <div id="layout"><aside id="sidebar"><div class="sidebar-heading" role="group" aria-labelledby="chats-heading">
   <h2 id="chats-heading">Chats</h2>
@@ -67,5 +67,20 @@
     <div class="actions"><button type="button" id="remove-profile">Remove</button><button type="button" id="close-settings">Cancel</button><button type="submit">Save connection</button></div>
   </form>
 </dialog>
-<dialog id="plugins"><h2>Your local plugins</h2><p>Install your own Node MCP bundles with skills. Their server code runs locally.</p><label class="upload">Install .mcpb<input id="plugin-file" type="file" accept=".mcpb,.zip"></label><div id="plugin-settings"></div><div class="actions"><button id="close-plugins">Done</button></div></dialog>
+<dialog id="plugins"><h2>Your local plugins</h2><p>Install your own Node MCP bundles with skills. Their server code runs locally.</p><label class="upload">Install .mcpb<input id="plugin-file" type="file" accept=".mcpb,.zip"></label><p id="plugin-install-error" class="settings-error" role="alert" hidden></p><div id="plugin-settings"></div><div class="actions"><button id="close-plugins">Done</button></div></dialog>
+<dialog id="code-mode-warning" aria-labelledby="code-mode-heading" aria-describedby="code-mode-description">
+  <h2 id="code-mode-heading">Code Mode required</h2>
+  <p id="code-mode-description"></p>
+  <p id="code-mode-compatibility" class="settings-error" hidden></p>
+  <form method="dialog" class="actions">
+    <button value="cancel" autofocus>Cancel</button>
+    <button value="install">Install plugin</button>
+  </form>
+</dialog>
+<dialog id="logs-dialog" aria-labelledby="logs-heading">
+  <h2 id="logs-heading">Pannrum logs</h2>
+  <p id="logs-status" role="status" class="muted"></p>
+  <pre id="logs-content" aria-label="Log entries" tabindex="0" hidden></pre>
+  <div class="actions"><button id="refresh-logs">Refresh</button><form method="dialog"><button>Close</button></form></div>
+</dialog>
 <script type="module" src="/host.js"></script></body></html>

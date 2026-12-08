@@ -4,5 +4,5 @@
   "description": "Local Pannrum desktop window",
   "windows": ["main"],
   "remote": { "urls": ["http://127.0.0.1:*/*"] },
-  "permissions": ["core:default", "core:window:allow-start-dragging", "core:window:allow-set-fullscreen"]
+  "permissions": ["core:default", "core:window:allow-set-fullscreen"]
 }

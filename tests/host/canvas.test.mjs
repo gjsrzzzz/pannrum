@@ -1022,7 +1022,7 @@ test('the shared colour chooser edits canvas, brush, object, photo and effect co
   assert.equal(photo.Photo.Colorize, '#DC2626');
 });
 
-test('the packaged Tauri WebView opens and edits the embedded card', { skip: !process.env.PANNRUM_NATIVE_CDP, timeout: 90_000 }, async () => {
+test('the packaged Tauri window is decorated and opens and edits the embedded card', { skip: !process.env.PANNRUM_NATIVE_CDP, timeout: 90_000 }, async () => {
   const endpoint = process.env.PANNRUM_NATIVE_CDP;
   let ready = false;
   for (let attempt = 0; attempt < 90; attempt++) {
@@ -1037,7 +1037,7 @@ test('the packaged Tauri WebView opens and edits the embedded card', { skip: !pr
     const page = context.pages()[0] ?? await context.waitForEvent('page');
     await page.waitForURL(/127\.0\.0\.1/);
     await context.route('**/*', route => /^(http:\/\/127\.0\.0\.1:|blob:|data:)/.test(route.request().url()) ? route.continue() : route.abort());
-    assert.equal(await page.evaluate(() => window.__TAURI__.window.getCurrentWindow().isDecorated()), false);
+    assert.equal(await page.evaluate(() => window.__TAURI__.window.getCurrentWindow().isDecorated()), true);
     assert.equal(await page.getByRole('button', { name: 'Close Pannrum' }).count(), 0);
     await exerciseCanvas(page, { downloads: false });
     if (process.env.PANNRUM_TEST_SCREENSHOT)

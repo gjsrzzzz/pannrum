@@ -273,7 +273,7 @@ async function refresh() {
   if ([...$('connection').options].some(option => option.value === previous)) $('connection').value = previous;
   $('mode').value = state.mode; $('plugin-list').replaceChildren();
   for (const plugin of state.plugins) {
-    const button = document.createElement('button'); button.textContent = plugin.name + (plugin.enabled ? '' : ' · disabled'); button.disabled = !plugin.enabled; button.onclick = guarded(() => { if (!running) return openPlugin(currentWorkspace, plugin.id); }); $('plugin-list').append(button);
+    const button = document.createElement('button'); button.textContent = plugin.name + (plugin.enabled ? '' : ' · disabled'); button.disabled = !plugin.enabled; button.title = plugin.error ?? ''; button.onclick = guarded(() => { if (!running) return openPlugin(currentWorkspace, plugin.id); }); $('plugin-list').append(button);
   }
   renderHistory();
 }
@@ -538,16 +538,26 @@ async function readyBridge(workspace, view = workspace.view) {
   if (workspace.view !== view || !view.initialized) throw Error('The plugin view is unavailable.');
   return view.bridge;
 }
-async function callAppTool(workspace, value) {
-  let result;
+async function callAppTool(workspace, value, codeModeViews) {
+  let result, transportError = false;
   try {
-    const view = await openPlugin(workspace, value.pluginId, undefined, value);
+    let view;
+    if (!value.codeModeOpener) view = await openPlugin(workspace, value.pluginId, undefined, value);
+    else if (value.name === 'pannrum_codemode_begin') {
+      view = await openPlugin(workspace, value.pluginId, undefined, { ...value, name: value.codeModeOpener });
+      if (view) codeModeViews.set(value.arguments.runId, view);
+    } else {
+      view = codeModeViews.get(value.arguments.runId);
+      if (view !== workspace.view || view?.id !== value.pluginId) throw Error('The Code Mode editor session has closed.');
+    }
     const activeBridge = await readyBridge(workspace, view);
     result = await activeBridge.callTool({ name: value.name, arguments: value.arguments }, { timeout: 8000 });
   } catch (error) {
     result = { isError: true, content: [{ type: 'text', text: error.message }] };
+    transportError = Boolean(value.codeModeOpener);
   }
-  await api('/api/host/chat/app-result', { requestId: value.requestId, result });
+  try { await api('/api/host/chat/app-result', { requestId: value.requestId, result, transportError }); }
+  catch (error) { if (!value.codeModeOpener) throw error; }
 }
 async function send() {
   if (running || deleting || currentWorkspace?.view?.restorePending || !messageInput.value.trim()) return;
@@ -570,12 +580,12 @@ async function send() {
       .map(id => [id, workspace.apps.get(id).context]));
     const response = await fetch('/api/host/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId: sendingChat, message, pluginIds: enabled, skillIds: [...workspace.skills].filter(id => enabled.includes(id.split('/')[0])), profileId: $('connection').value || undefined, mode: $('mode').value, uiContext }) });
     if (!response.ok) { const failure = await response.json(); throw Error(failure.message); }
-    const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = '';
+    const reader = response.body.getReader(), decoder = new TextDecoder(), codeModeViews = new Map(); let buffer = '';
     const event = async value => {
       if (value.type === 'estimate') tokens = value;
       if (value.type === 'delta') answer.content.textContent += value.text;
       if (value.type === 'tool') { stage = `Using ${value.pluginId}: ${value.name}`; const line = document.createElement('div'); line.className = 'tool-event'; line.textContent = stage; answer.item.before(line); }
-      if (value.type === 'app-tool') await callAppTool(workspace, value);
+      if (value.type === 'app-tool') await callAppTool(workspace, value, codeModeViews);
       if (value.type === 'tool-result' && !value.app) {
         if (value.resourceUri) await openPlugin(workspace, value.pluginId, value);
         else if (workspace.view?.id === value.pluginId) {
@@ -635,7 +645,28 @@ messageInput.onkeyup = event => {
   if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) updatePluginPicker();
 };
 $('new-chat').onclick = guarded(createChat);
-if (window.__TAURI__?.window) document.body.classList.add('desktop');
+const logsDialog = $('logs-dialog');
+async function refreshLogs() {
+  const refresh = $('refresh-logs'), status = $('logs-status'), content = $('logs-content');
+  refresh.disabled = true;
+  status.textContent = 'Loading recent logs…';
+  try {
+    const { entries } = await api('/api/host/logs');
+    content.textContent = entries.map(entry => {
+      const label = [entry.kind, entry.pluginId, entry.tool, entry.status && 'HTTP ' + entry.status,
+        entry.code, entry.phase, entry.operation, entry.requestId].filter(Boolean).join(' · ');
+      return [new Date(entry.at).toLocaleString() + '  ' + label, entry.message,
+        entry.detail !== entry.message ? entry.detail : '', entry.runId && 'Run ' + entry.runId].filter(Boolean).join('\n');
+    }).join('\n\n');
+    content.hidden = !entries.length;
+    status.textContent = entries.length ? '' : 'No log entries yet.';
+    content.scrollTop = content.scrollHeight;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally { refresh.disabled = false; }
+}
+$('logs-button').onclick = () => { logsDialog.showModal(); void refreshLogs(); };
+$('refresh-logs').onclick = refreshLogs;
 $('mode').onchange = guarded(() => api('/api/host/mode', { mode: $('mode').value }));
 const openAIEndpoint = 'https://api.openai.com/v1/responses';
 const defaultModel = 'gpt-6-luna';
@@ -775,6 +806,18 @@ function pluginSettings() {
       pluginSettings();
     });
     label.append(checkbox, `${plugin.name} · ${plugin.version} · ${plugin.author}`); section.append(label);
+    if (plugin.codeModeRequired) {
+      const requirement = document.createElement('p');
+      requirement.className = 'plugin-requirement';
+      requirement.textContent = 'Requires Code Mode';
+      section.append(requirement);
+    }
+    if (plugin.codeModeError) {
+      const error = document.createElement('p');
+      error.className = 'settings-error';
+      error.textContent = plugin.codeModeError;
+      section.append(error);
+    }
     for (const skill of plugin.skills) {
       const label = document.createElement('label'), check = document.createElement('input');
       const id = `${plugin.id}/${skill.name}`;
@@ -795,7 +838,43 @@ function pluginSettings() {
 }
 $('plugins-button').onclick = () => { pluginSettings(); $('plugins').showModal(); };
 $('close-plugins').onclick = () => $('plugins').close();
-$('plugin-file').onchange = guarded(async () => { const file = $('plugin-file').files[0]; if (!file) return; if (file.size > 24000000) throw Error('Plugin bundles must be below 24 MB.'); const bytes = new Uint8Array(await file.arrayBuffer()); let binary = ''; for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192)); await api('/api/host/plugins/install', { bytes: btoa(binary) }); $('plugin-file').value = ''; await refresh(); pluginSettings(); });
+function confirmCodeModeInstall(plugin) {
+  const dialog = $('code-mode-warning'), compatibility = $('code-mode-compatibility');
+  $('code-mode-description').textContent = plugin.name + ' uses Pannrum’s bundled Code Mode sandbox to run scripts that can call the plugin’s allowed MCP tools.';
+  compatibility.textContent = plugin.codeModeError ?? '';
+  compatibility.hidden = !plugin.codeModeError;
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.showModal();
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'install'), { once: true });
+  });
+}
+$('plugin-file').onchange = async () => {
+  const input = $('plugin-file'), settings = $('plugins'), error = $('plugin-install-error');
+  const file = input.files[0];
+  if (!file) return;
+  error.hidden = true;
+  input.disabled = true;
+  try {
+    if (file.size > 24000000) throw Error('Plugin bundles must be below 24 MB.');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    const payload = { bytes: btoa(binary) };
+    const plugin = await api('/api/host/plugins/inspect', payload);
+    if (!settings.open) return;
+    if (plugin.codeModeRequired && !(await confirmCodeModeInstall(plugin))) return;
+    await api('/api/host/plugins/install', payload);
+    await refresh();
+    pluginSettings();
+  } catch (failure) {
+    error.textContent = failure.message;
+    error.hidden = false;
+  } finally {
+    input.value = '';
+    input.disabled = false;
+  }
+};
 function enablePanelResizing(preferences, save) {
   const layout = $('layout');
   const sidebarHandle = $('sidebar-divider');

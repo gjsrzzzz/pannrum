@@ -74,11 +74,14 @@ export class HostChat {
   constructor({ store, plugins, profiles, recordings, fetcher = fetch, log }) { Object.assign(this, { store, plugins, profiles, recordings, fetcher, log }); }
   async logFailure(entry, credentials = []) {
     if (!this.log?.write) return;
-    let message = entry.message;
-    for (const credential of credentials) if (typeof credential === 'string' && credential.length > 3) message = message?.replaceAll(credential, '[redacted]');
-    try { await this.log.write({ ...entry, message }); } catch {}
+    const redact = text => {
+      for (const credential of credentials) if (typeof credential === 'string' && credential.length > 3)
+        text = text?.replaceAll(credential, '[redacted]');
+      return text;
+    };
+    try { await this.log.write({ ...entry, message: redact(entry.message), detail: redact(entry.detail) }); } catch {}
   }
-  async send({ chatId, message, pluginIds, skillIds = [], uiContext = {}, profileId, mode = 'auto', callApp }, emit = () => {}) {
+  async send({ chatId, message, pluginIds, skillIds = [], uiContext = {}, profileId, mode = 'auto', callApp, signal }, emit = () => {}) {
     if (typeof message !== 'string' || !message.trim() || message.length > 12000) throw Error('Enter a message of up to 12,000 characters.');
     if (!Array.isArray(pluginIds) || pluginIds.length > 8 || !['live', 'auto', 'replay'].includes(mode)) throw Error('Invalid chat settings.');
     const command = findPluginCommand(message, () => this.plugins.list());
@@ -116,13 +119,14 @@ export class HostChat {
     let azureCredential, alternateAudience = false;
     const executeTool = async (tool, args, deferResult = false) => {
       emit({ type: 'tool', pluginId: tool.id, name: tool.name, status: 'running' });
-      const result = await (tool.app ? callApp(tool.id, tool.name, args, tool.resourceUri) : this.plugins.call(tool.id, tool.name, args));
+      const result = await (tool.run ? tool.run(args, callApp, signal)
+        : tool.app ? callApp(tool.id, tool.name, args, tool.resourceUri) : this.plugins.call(tool.id, tool.name, args));
       if (result.isError) {
         const message = (result.content ?? []).filter(item => item.type === 'text').map(item => item.text).join('\n') || 'The plugin tool returned an error.';
         await this.logFailure({ kind: 'plugin-tool-error', chatId, pluginId: tool.id, tool: tool.name, message }, [profile?.credential, azureCredential]);
       }
       const resourceUri = !result.isError && result._meta?.['pannrum/open'] !== false ? tool.resourceUri : undefined;
-      events.push({ pluginId: tool.id, name: tool.name, arguments: args, result, app: tool.app, resourceUri });
+      events.push({ pluginId: tool.id, name: tool.name, arguments: tool.run ? {} : args, result, app: tool.app, resourceUri });
       if (!deferResult) emit({ type: 'tool-result', ...events.at(-1) });
       return result;
     };
@@ -237,22 +241,27 @@ export class HostChat {
           }
         } catch (error) {
           const tool = mapping[call.name];
-          if (tool) await this.logFailure({ kind: 'plugin-tool-error', chatId, pluginId: tool.id, tool: tool.name, message: error.message }, [profile?.credential, azureCredential]);
+          if (tool) await this.logFailure({ kind: 'plugin-tool-error', chatId, pluginId: tool.id, tool: tool.name,
+            message: error.message, ...(tool.run && error.codeModeDiagnostic) }, [profile?.credential, azureCredential]);
           result = { isError: true, content: [{ type: 'text', text: error.message }] };
           emit({ type: 'tool-error', name: call.name, message: error.message });
         }
         items.push({ type: 'function_call_output', call_id: call.call_id, output: JSON.stringify({ content: result.content, isError: Boolean(result.isError) }) });
       }
       // Durable tool-call ledger survives later provider failures. Avoid replaying actions silently.
-      await this.store.put('host/pending/' + chatId, { at: new Date().toISOString(), events, items, warning: 'Some local tools may already have completed. Read current plugin state before retrying.' });
+      const storedItems = items.map(item => item.type === 'function_call' && mapping[item.name]?.run
+        ? { ...item, arguments: '{}' } : item);
+      await this.store.put('host/pending/' + chatId, { at: new Date().toISOString(), events, items: storedItems, warning: 'Some local tools may already have completed. Read current plugin state before retrying.' });
     }
     if (!reply) throw Error('Stopped after ten model rounds. Completed local actions remain saved; review the plugin before continuing.');
     metrics.durationMs = Math.round(performance.now() - start);
     const messages = [...old.messages, { role: 'user', text: message }, { role: 'assistant', text: reply, query: metrics, events }];
+    const storedItems = items.map(item => item.type === 'function_call' && mapping[item.name]?.run
+      ? { ...item, arguments: '{}' } : item);
     const saved = await this.store.transaction(async tx => {
       const latest = await tx.get('host/chat/' + chatId) ?? old;
       const title = latest.customTitle || latest.messages.length ? latest.title : message.trim().slice(0, 70);
-      const saved = { ...latest, title, items, messages, queryMode: mode, profileId: profile?.id ?? 'simulated',
+      const saved = { ...latest, title, items: storedItems, messages, queryMode: mode, profileId: profile?.id ?? 'simulated',
         pluginIds: chatPlugins, skillIds: chatSkills, uiContext: context, updatedAt: new Date().toISOString() };
       await tx.put('host/chat/' + chatId, saved);
       const index = await tx.get('host/chats') ?? [];

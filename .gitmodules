@@ -1,0 +1,3 @@
+[submodule "codemode"]
+	path = codemode
+	url = https://github.com/gjsrzzzz/pannrum-codemode.git

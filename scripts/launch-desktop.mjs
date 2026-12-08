@@ -20,9 +20,9 @@ async function launch() {
     })));
 
   if (packaged.every(Boolean)) {
-    await import('./build-host.mjs');
+    await import('./prepare-desktop.mjs');
     const resources = path.join(root, 'src-tauri/resources');
-    for (const asset of ['host.cjs', 'host-public', 'plugins/canvas-workshop'])
+    for (const asset of ['host.cjs', 'host-public', 'plugins/canvas-workshop', 'codemode'])
       await fs.cp(path.join(resources, asset), path.join(runtime, asset), { recursive: true });
   } else {
     console.log('Building the portable Windows app on first launch.');

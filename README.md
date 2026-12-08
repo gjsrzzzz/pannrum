@@ -21,15 +21,19 @@ rustup toolchain install stable-x86_64-pc-windows-msvc
 Then run these commands from the repository root.
 
 ```powershell
+git submodule update --init
 npm ci
+npm --prefix codemode ci
 npm run desktop:build
 ```
 
 Open `desktop-dist/Pannrum/Pannrum.exe` and select **Canvas Workshop** in the sidebar. Keep its `runtime` folder beside the executable. The build also creates an NSIS installer and the `canvas-workshop.mcpb` example bundle. Run `npm start` to open the local host in a browser using the printed launch URL.
 
+The desktop installer bundles the Code Mode sandbox from the pinned `codemode` submodule. Install the DOCX Editor `.mcpb` in **Plugins & skills**, select **DOCX Editor** and choose an AI connection to edit the open document from chat. Set `PANNRUM_CODEMODE_SOURCE` to use a different runner checkout for development.
+
 ## Launch from an IDE
 
-Open the standalone `pannrum` folder and run `npm ci` once.
+Open the `pannrum` folder, initialize the `codemode` submodule, and install both sets of dependencies as shown above.
 
 - **Rider or IntelliJ IDEA** — Enable the Node.js plugin, select your local x64 Node.js runtime as the project runtime, then run the shared **Pannrum** configuration.
 - **VS Code** — Open **Run and Debug**, select **Pannrum**, and press **F5**. The configuration uses the built-in Node.js debugger and the Node.js runtime on your PATH.

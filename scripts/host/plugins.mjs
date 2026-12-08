@@ -33,8 +33,33 @@ async function skillsIn(root) {
   return result;
 }
 
+function readBundle(bytes) {
+  const zip = new SafeZip(new Uint8Array(bytes));
+  const raw = zip.read('manifest.json', 32000);
+  if (!raw) throw Error('The .mcpb archive needs manifest.json at its root.');
+  return { zip, manifest: validateManifest(JSON.parse(new TextDecoder().decode(raw))) };
+}
+
 export class PluginManager {
-  constructor({ data, bundled, store }) { this.data = path.resolve(data); this.bundled = path.resolve(bundled); this.store = store; this.plugins = new Map(); }
+  constructor({ data, bundled, store, codeMode }) { this.data = path.resolve(data); this.bundled = path.resolve(bundled); this.store = store; this.codeMode = codeMode; this.plugins = new Map(); }
+  codeModeDefinition(manifest) {
+    if (!Object.hasOwn(manifest._meta ?? {}, 'io.pannrum')) return null;
+    if (!this.codeMode?.runnerAvailable(this.codeMode.directory)) throw Error('This plugin requires the bundled Windows Code Mode sandbox.');
+    return this.codeMode.definitionFor(manifest);
+  }
+  codeModeError(manifest) {
+    try { this.codeModeDefinition(manifest); }
+    catch (error) { return error.message; }
+  }
+  codeModeStatus(manifest) {
+    const definitions = manifest._meta?.['io.pannrum']?.definitions;
+    const codeModeRequired = Array.isArray(definitions) && definitions.some(item => item?.codeMode?.required === true);
+    return { codeModeRequired, codeModeError: this.codeModeError(manifest) };
+  }
+  inspect(bytes) {
+    const { manifest } = readBundle(bytes);
+    return { name: manifest.display_name ?? manifest.name, ...this.codeModeStatus(manifest) };
+  }
   async discover() {
     const disabled = await this.store.get('host/disabledPlugins') ?? [];
     for (const root of [this.bundled, path.join(this.data, 'host', 'plugins')]) {
@@ -47,9 +72,16 @@ export class PluginManager {
       }
     }
   }
-  list() { return [...this.plugins.values()].map(p => ({ id: p.manifest.name, name: p.manifest.display_name ?? p.manifest.name, description: p.manifest.description, version: p.manifest.version, author: p.manifest.author.name, enabled: p.enabled, status: p.status, error: p.error, bundled: p.bundled, skills: p.skills.map(({ name, description }) => ({ name, description })) })); }
+  list() { return [...this.plugins.values()].map(p => {
+    const { codeModeRequired, codeModeError } = this.codeModeStatus(p.manifest);
+    return { id: p.manifest.name, name: p.manifest.display_name ?? p.manifest.name, description: p.manifest.description, version: p.manifest.version, author: p.manifest.author.name,
+      enabled: p.enabled && !codeModeError, status: codeModeError ? 'error' : p.status, error: codeModeError ?? p.error, bundled: p.bundled,
+      codeModeRequired, codeModeError,
+      skills: p.skills.map(({ name, description }) => ({ name, description })) };
+  }); }
   async connect(id) {
     const plugin = this.plugins.get(id); if (!plugin?.enabled) throw Error('Enable the plugin before opening or using it.');
+    const definition = this.codeModeDefinition(plugin.manifest);
     if (plugin.client) return plugin;
     if (plugin.connecting) return plugin.connecting;
     plugin.connecting = (async () => {
@@ -71,7 +103,9 @@ export class PluginManager {
       transport.stderr?.on('data', () => {});
       try {
         await client.connect(transport, { timeout: 60000 });
-        plugin.client = client; plugin.tools = (await client.listTools()).tools; plugin.status = 'running'; plugin.error = undefined;
+        plugin.tools = (await client.listTools()).tools;
+        if (definition) plugin.codeMode = this.codeMode.resolveBindings(definition, plugin.tools);
+        plugin.client = client; plugin.status = 'running'; plugin.error = undefined;
         client.onclose = () => { plugin.client = undefined; plugin.status = 'stopped'; };
         return plugin;
       } catch (error) { await client.close().catch(() => {}); plugin.status = 'error'; plugin.error = 'The local plugin could not start. Check its bundled runtime and project settings.'; throw error; }
@@ -98,6 +132,17 @@ export class PluginManager {
     const tools = [], mapping = {};
     for (const id of ids) {
       const plugin = await this.connect(id);
+      if (plugin.codeMode) {
+        if (!appTools) continue;
+        const name = id.replaceAll('-', '_') + '__run_typescript';
+        const { bindings, opener, uri } = plugin.codeMode;
+        mapping[name] = { id, name: 'run_typescript', app: true,
+          run: (args, callApp, signal) => this.codeMode.runDocx({ directory: this.codeMode.directory, bindings, args, signal,
+            callApp: (name, args, deadline) => callApp(id, name, args, uri, { opener, signal: deadline }) }) };
+        tools.push({ type: 'function', name, description: this.codeMode.toolDescription(bindings),
+          parameters: this.codeMode.sourceSchema, strict: false });
+        continue;
+      }
       for (const tool of plugin.tools) {
         if (tool._meta?.ui?.visibility?.length && !tool._meta.ui.visibility.includes('model')) continue;
         const resourceUri = tool._meta?.ui?.resourceUri;
@@ -118,9 +163,7 @@ export class PluginManager {
     await this.store.put('host/disabledPlugins', [...this.plugins.values()].filter(p => !p.enabled).map(p => p.manifest.name));
   }
   async install(bytes) {
-    const zip = new SafeZip(new Uint8Array(bytes)), raw = zip.read('manifest.json', 32000);
-    if (!raw) throw Error('The .mcpb archive needs manifest.json at its root.');
-    const manifest = validateManifest(JSON.parse(new TextDecoder().decode(raw)));
+    const { zip, manifest } = readBundle(bytes);
     if (this.plugins.get(manifest.name)?.bundled) throw Error('The bundled plugin is updated with the application. Use a different name for your other plugins.');
     const root = path.join(this.data, 'host', 'plugins'); await fs.mkdir(root, { recursive: true });
     const temporary = path.join(root, 'install-' + randomUUID()); await fs.mkdir(temporary);

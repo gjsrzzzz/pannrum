@@ -4,6 +4,7 @@ import http from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { DiskKV } from '../disk.mjs';
 import { PluginManager } from './plugins.mjs';
 import { HostChat, renameChat } from './chat.mjs';
@@ -44,7 +45,12 @@ async function purgeTrash() {
   catch { trashTimer = setTimeout(purgeTrash, 60000).unref(); }
 }
 await scheduleTrash();
-const plugins = new PluginManager({ data, bundled, store }); await plugins.discover();
+const codeModeDirectory = path.join(runtime, 'codemode');
+const controller = path.join(codeModeDirectory, 'controller.cjs');
+const codeMode = await fs.access(controller).then(() => ({
+  ...createRequire(path.resolve(process.argv[1]))(controller), directory: codeModeDirectory,
+}), () => null);
+const plugins = new PluginManager({ data, bundled, store, codeMode }); await plugins.discover();
 const context = Object.create(null), busy = new Set(), appCalls = new Map();
 const azure = new AzureFoundry();
 const configuredKey = await readOpenAIKey().catch(error => {
@@ -93,6 +99,7 @@ const server = http.createServer(async (req, res) => {
       await store.put('host/panelSizes', { sidebar, chat });
       response = json({});
     }
+    else if (url.pathname === '/api/host/logs' && req.method === 'GET') response = json({ entries: await log.recent() });
     else if (url.pathname === '/api/host/azure/subscriptions' && req.method === 'GET') response = json(await azure.subscriptions());
     else if (url.pathname === '/api/host/azure/resources' && req.method === 'GET')
       response = json(await azure.resources(url.searchParams.get('subscription')));
@@ -113,8 +120,11 @@ const server = http.createServer(async (req, res) => {
       const body = await readJson(request); await store.put('host/profiles', (await profiles()).filter(p => p.id !== body.id)); response = json({ removed: true });
     } else if (url.pathname === '/api/host/mode' && req.method === 'POST') {
       const { mode } = await readJson(request); if (!['live', 'auto', 'replay'].includes(mode)) throw Error('Invalid AI mode.'); await store.put('host/mode', mode); response = json({ mode });
-    } else if (url.pathname === '/api/host/plugins/install' && req.method === 'POST') {
-      const { bytes } = await readJson(request, 34000000); if (typeof bytes !== 'string') throw Error('Choose a .mcpb file.'); const id = await plugins.install(Buffer.from(bytes, 'base64')); response = json({ id });
+    } else if (['/api/host/plugins/inspect', '/api/host/plugins/install'].includes(url.pathname) && req.method === 'POST') {
+      const { bytes } = await readJson(request, 34000000);
+      if (typeof bytes !== 'string') throw Error('Choose a .mcpb file.');
+      const bundle = Buffer.from(bytes, 'base64');
+      response = url.pathname.endsWith('/inspect') ? json(plugins.inspect(bundle)) : json({ id: await plugins.install(bundle) });
     } else if (url.pathname === '/api/host/plugins/change' && req.method === 'POST') {
       const { id, enabled, remove } = await readJson(request); if (remove) await plugins.remove(id); else await plugins.setEnabled(id, Boolean(enabled)); delete context[id]; response = json({ plugins: plugins.list() });
     } else if (url.pathname === '/api/host/plugin/open' && req.method === 'POST') {
@@ -177,12 +187,14 @@ const server = http.createServer(async (req, res) => {
         response = json({ chat });
       } finally { busy.delete(id); }
     } else if (url.pathname === '/api/host/chat/app-result' && req.method === 'POST') {
-      const { requestId, result } = await readJson(request, 750000);
-      const finish = appCalls.get(requestId);
-      if (!finish) throw Error('That app tool request has expired.');
+      const { requestId, result, transportError } = await readJson(request, 750000);
+      const call = appCalls.get(requestId);
+      if (!call) throw Error('That app tool request has expired.');
       if (!Array.isArray(result?.content) || result.content.some(item => item?.type !== 'text' || typeof item.text !== 'string'))
         throw Error('Invalid app tool result.');
-      finish({ isError: result.isError === true, content: result.content.map(({ type, text }) => ({ type, text })) });
+      call.finish({ isError: result.isError === true, content: result.content.map(({ type, text }) => ({ type, text })),
+        ...(call.codeMode && isRecord(result.structuredContent) && { structuredContent: result.structuredContent }) },
+      call.codeMode && transportError === true);
       response = json({});
     } else if (url.pathname === '/api/host/chat' && req.method === 'POST') {
       const body = await readJson(request), id = body.chatId ?? randomUUID();
@@ -192,18 +204,23 @@ const server = http.createServer(async (req, res) => {
       if (busy.has(id)) throw Error('A response is already running in this chat.'); busy.add(id);
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
       const emit = event => { if (!res.destroyed) res.write(JSON.stringify(event) + '\n'); };
-      const callApp = (pluginId, name, args, resourceUri) => new Promise((resolve, reject) => {
-        const requestId = randomUUID(), signal = AbortSignal.any([aborted.signal, AbortSignal.timeout(20000)]);
+      const callApp = (pluginId, name, args, resourceUri, options) => new Promise((resolve, reject) => {
+        const requestId = randomUUID(), signal = AbortSignal.any([aborted.signal, AbortSignal.timeout(20000),
+          ...(options?.signal ? [options.signal] : [])]);
         const cleanup = () => { appCalls.delete(requestId); signal.removeEventListener('abort', cancel); };
         const cancel = () => { cleanup(); reject(Error('The plugin did not acknowledge the tool request. Check its current state before retrying.')); };
         if (signal.aborted) { cancel(); return; }
         signal.addEventListener('abort', cancel, { once: true });
-        appCalls.set(requestId, result => { cleanup(); resolve(result); });
-        emit({ type: 'app-tool', requestId, pluginId, name, arguments: args, resourceUri });
+        appCalls.set(requestId, { codeMode: Boolean(options?.opener), finish: (result, failed) => {
+          cleanup();
+          if (failed) reject(Error('The editor did not acknowledge the Code Mode request.'));
+          else resolve(result);
+        } });
+        emit({ type: 'app-tool', requestId, pluginId, name, arguments: args, resourceUri, codeModeOpener: options?.opener });
       });
       try {
         if ((await trash.entries()).some(chat => chat.id === id)) throw Error('Restore this chat from the Recycle Bin first.');
-        await chat.send({ ...body, chatId: id, uiContext, callApp }, emit);
+        await chat.send({ ...body, chatId: id, uiContext, callApp, signal: aborted.signal }, emit);
       }
       catch (error) { emit({ type: 'error', message: error.message }); }
       finally { busy.delete(id); res.end(); }
