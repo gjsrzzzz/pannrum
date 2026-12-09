@@ -9,8 +9,8 @@ const executable = path.join(desktop, 'Pannrum.exe');
 const runtime = path.join(desktop, 'runtime');
 
 async function launch() {
-  if (process.platform !== 'win32' || process.arch !== 'x64' || Number(process.versions.node.split('.')[0]) < 24)
-    throw Error('Launch Pannrum with x64 Node.js 24 or later on Windows.');
+  if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch) || Number(process.versions.node.split('.')[0]) < 24)
+    throw Error('Launch Pannrum with x64 or ARM64 Node.js 24 or later on Windows.');
 
   process.chdir(root);
   const packaged = await Promise.all([executable, path.join(runtime, 'node.exe')].map(file =>
@@ -20,11 +20,20 @@ async function launch() {
     })));
 
   if (packaged.every(Boolean)) {
-    await import('./prepare-desktop.mjs');
+    await import('./build-desktop-assets.mjs');
     const resources = path.join(root, 'src-tauri/resources');
-    for (const asset of ['host.cjs', 'host-public', 'plugins/canvas-workshop', 'codemode'])
+    const codeModeRuntime = path.join(runtime, 'codemode');
+    await fs.mkdir(codeModeRuntime, { recursive: true });
+    for (const asset of ['host.cjs', 'host-public', 'plugins/canvas-workshop',
+      'codemode/controller.cjs', 'codemode/worker.cjs', 'codemode/launch.exe'])
       await fs.cp(path.join(resources, asset), path.join(runtime, asset), { recursive: true });
+    for (const name of ['node.exe', 'NODE_LICENSE.txt']) {
+      await fs.copyFile(path.join(runtime, name), path.join(codeModeRuntime, name), fs.constants.COPYFILE_EXCL)
+        .catch(error => { if (error.code !== 'EEXIST') throw error; });
+    }
   } else {
+    if (process.arch !== 'x64')
+      throw Error('Building Pannrum.exe for the first time requires x64 Node.js on Windows. Build once with x64 Node.js or place an existing portable build in desktop-dist/Pannrum, then rerun this launcher.');
     console.log('Building the portable Windows app on first launch.');
     const env = { ...process.env, PATH: path.dirname(process.execPath) + path.delimiter + process.env.PATH };
     await new Promise((resolve, reject) => {

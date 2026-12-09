@@ -35,10 +35,10 @@ The desktop installer bundles the Code Mode sandbox from the pinned `codemode` s
 
 Open the `pannrum` folder, initialize the `codemode` submodule, and install both sets of dependencies as shown above.
 
-- **Rider or IntelliJ IDEA** — Enable the Node.js plugin, select your local x64 Node.js runtime as the project runtime, then run the shared **Pannrum** configuration.
+- **Rider or IntelliJ IDEA** — Enable the Node.js plugin, select your local Node.js runtime as the project runtime, then run the shared **Pannrum** configuration.
 - **VS Code** — Open **Run and Debug**, select **Pannrum**, and press **F5**. The configuration uses the built-in Node.js debugger and the Node.js runtime on your PATH.
 
-Both configurations use the same launcher as `npm run desktop:launch`. It builds the portable app if needed and refreshes the host and Canvas Workshop bundle on later launches. Select **Canvas Workshop** in Pannrum's sidebar. After changing Rust or Tauri files, rebuild the executable with `npm run desktop:build -- --no-bundle`.
+Both configurations use the same launcher as `npm run desktop:launch`. Launching an existing portable build works with x64 or ARM64 Node.js. Install the main and Code Mode dependencies using the same Node.js architecture as the IDE. The first native build, or a rebuild after changing Rust or Tauri files, uses x64 Node.js and `npm run desktop:build -- --no-bundle`. Select **Canvas Workshop** in Pannrum's sidebar.
 
 ## Canvas Workshop
 
