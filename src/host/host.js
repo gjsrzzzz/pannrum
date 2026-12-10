@@ -29,7 +29,8 @@ function highlightPlugin(index) {
 function choosePlugin(id) {
   const { start, end } = mention;
   const replaceEnd = messageInput.value[end] === ' ' ? end + 1 : end;
-  messageInput.setRangeText('@pannrum ' + id + ' ', start, replaceEnd, 'end');
+  const prefix = state.plugins.find(plugin => plugin.id === id)?.openTool ? '@' : '@pannrum ';
+  messageInput.setRangeText(prefix + id + ' ', start, replaceEnd, 'end');
   closePluginPicker();
   messageInput.focus();
   updateComposer();
@@ -135,7 +136,10 @@ async function rememberWorkspace(workspace) {
   if (!workspace.persisted) return;
   const save = async () => {
     const { id, active, apps, skills } = workspace;
-    try { await api(workspaceUrl(id), { active, apps: [...apps], skills: [...skills] }); }
+    const savedApps = [...apps].map(([plugin, app]) => [plugin, app.brokerState
+      ? { tool: app.tool, resourceUri: app.resourceUri }
+      : app]);
+    try { await api(workspaceUrl(id), { active, apps: savedApps, skills: [...skills] }); }
     catch {
       if (workspace === currentWorkspace && [...apps.values()].some(app => app.snapshot))
         $('error').textContent = 'Pannrum could not save the plugin workspace for this chat. Export your work to keep a copy.';
@@ -349,12 +353,25 @@ function renderTrash() {
   }
   if (Number.isFinite(nextExpiry)) trashRenderTimer = setTimeout(renderTrash, nextExpiry - now);
 }
+function appDisplayMode() {
+  return workspaceLayout.mode === 'inline' ? 'inline' : 'fullscreen';
+}
 function display(mode) {
   const view = currentWorkspace?.view;
-  workspaceLayout.set(mode, view?.iframe.title);
-  view?.bridge.setHostContext({ displayMode: workspaceLayout.mode === 'inline' ? 'inline' : 'fullscreen',
-    availableDisplayModes: ['inline', 'fullscreen'] });
+  workspaceLayout.set(mode, view?.iframe.title ?? currentWorkspace?.opening?.title ?? currentWorkspace?.codeModeStatus?.title);
+  view?.bridge.setHostContext({ displayMode: appDisplayMode(), availableDisplayModes: ['inline', 'fullscreen'] });
   $('layout').dispatchEvent(new Event('layoutchange'));
+}
+function updateAppStatus() {
+  const workspace = currentWorkspace;
+  const view = workspace?.view;
+  const loading = workspace?.opening || view?.initializing;
+  const text = loading ? 'Initializing…' : view?.loadError ?? workspace?.codeModeStatus?.message;
+  const status = $('app-status');
+  status.hidden = !text;
+  status.classList.toggle('working', !loading && !view?.loadError && Boolean(view));
+  status.querySelector('.app-spinner').hidden = Boolean(view?.loadError && !loading);
+  if ($('app-status-text').textContent !== (text ?? '')) $('app-status-text').textContent = text ?? '';
 }
 function syncWorkspace() {
   for (const iframe of $('app-container').querySelectorAll('iframe')) iframe.hidden = iframe !== currentWorkspace?.view?.iframe;
@@ -362,6 +379,7 @@ function syncWorkspace() {
   const title = view?.iframe.title;
   $('chat-context').textContent = title ?? 'Local workspace';
   display(view ? workspaceLayout.mode : 'inline');
+  updateAppStatus();
   updateComposer();
 }
 async function captureWorkspace(view) {
@@ -381,6 +399,7 @@ async function retireView(workspace) {
   view.iframe.hidden = true;
   if (workspace === currentWorkspace) syncWorkspace();
   const retiring = (async () => {
+    clearTimeout(view.initializationTimer);
     await captureWorkspace(view);
     view.editor?.close();
     view.editor?.remove();
@@ -396,8 +415,10 @@ async function retireView(workspace) {
 async function closeApp() {
   const workspace = currentWorkspace;
   workspace.request++;
+  workspace.opening = undefined;
   workspace.active = null;
   await retireView(workspace);
+  if (workspace === currentWorkspace) syncWorkspace();
 }
 async function openPlugin(workspace, id, resultEvent, appTool) {
   const current = workspace.view;
@@ -412,24 +433,37 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
   const request = ++workspace.request;
   const saved = workspace.apps.get(id);
   const tool = resultEvent?.name ?? (appTool?.resourceUri ? appTool.name : saved?.tool);
-  const opened = await api('/api/host/plugin/open', { id, toolName: tool });
+  const title = state.plugins.find(plugin => plugin.id === id)?.name ?? id;
+  workspace.opening = { title, request };
+  if (workspace === currentWorkspace) syncWorkspace();
+  let opened, resource;
+  try {
+    opened = await api('/api/host/plugin/open', { id, toolName: tool, chatId: workspace.id });
+    resource = opened.resource.contents.find(c => c.mimeType === 'text/html;profile=mcp-app' && typeof c.text === 'string');
+    if (!resource) throw Error('This plugin returned no MCP App HTML.');
+  } catch (error) {
+    if (workspace.opening?.request === request) workspace.opening = undefined;
+    if (workspace === currentWorkspace) syncWorkspace();
+    throw error;
+  }
   if (request !== workspace.request) return;
-  const resource = opened.resource.contents.find(c => c.mimeType === 'text/html;profile=mcp-app' && typeof c.text === 'string');
-  if (!resource) throw Error('This plugin returned no MCP App HTML.');
-  const supportsWorkspace = id === workshopId || resource._meta?.['pannrum/workspace'] === true;
+  const brokerState = opened.brokerState === true || resource._meta?.['io.pannrum.brokerState'] === true;
+  const supportsWorkspace = !brokerState && (id === workshopId || resource._meta?.['pannrum/workspace'] === true);
   await retireView(workspace);
   if (request !== workspace.request) return;
 
+  // The broker flag is kept in memory. A saved workspace can supply the opener only.
+  const cached = brokerState && !saved?.brokerState ? undefined : saved;
   const record = {
-    ...saved, tool: opened.tool, resourceUri: resource.uri,
-    args: resultEvent?.arguments ?? saved?.args ?? opened.arguments ?? {},
-    result: resultEvent?.result ?? saved?.result ?? opened.result
+    ...cached, tool: opened.tool, resourceUri: resource.uri, brokerState,
+    args: resultEvent?.arguments ?? cached?.args ?? opened.arguments ?? {},
+    result: resultEvent?.result ?? cached?.result ?? opened.result
   };
   if (!resultEvent && id === workshopId && saved?.resourceUri && saved.resourceUri !== resource.uri) delete record.result;
   workspace.apps.set(id, record);
   workspace.active = id;
   const iframe = document.createElement('iframe');
-  iframe.title = state.plugins.find(plugin => plugin.id === id)?.name ?? id;
+  iframe.title = title;
   iframe.setAttribute('sandbox', id === workshopId ? 'allow-scripts allow-downloads' : 'allow-scripts');
   const resourceDomains = resource._meta?.ui?.csp?.resourceDomains;
   const mediaDomains = Array.isArray(resourceDomains) ? resourceDomains.flatMap(value => {
@@ -451,13 +485,15 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
   }, { hostContext: { displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'], containerDimensions: size(), theme: 'light', locale: navigator.language } });
   let initialized;
   const ready = new Promise(resolve => { initialized = resolve; });
-  const view = { id, record, iframe, bridge, ready, supportsWorkspace, initialized: false, restorePending: supportsWorkspace && Boolean(record.snapshot) };
+  const view = { id, record, iframe, bridge, ready, supportsWorkspace,
+    initialized: false, initializing: true, restorePending: supportsWorkspace && Boolean(record.snapshot) };
+  workspace.opening = undefined;
   workspace.view = view;
-  syncWorkspace();
+  if (workspace === currentWorkspace) syncWorkspace();
 
   bridge.oncalltool = async params => {
     if (params.name !== 'pannrum_close_plugin')
-      return api('/api/host/tool', { id, name: params.name, arguments: params.arguments ?? {} });
+      return api('/api/host/tool', { id, name: params.name, arguments: params.arguments ?? {}, chatId: workspace.id });
     const isCurrent = () => workspace === currentWorkspace && workspace.view === view;
     if (!isCurrent() || running || view.restorePending)
       throw Error('Wait for the current operation to finish before closing this plugin.');
@@ -473,7 +509,7 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
   bridge.onrequestdisplaymode = async ({ mode }) => {
     if (workspace !== currentWorkspace || workspace.view !== view) return { mode: 'inline' };
     display(mode === 'fullscreen' || workspaceLayout.mode === 'full' ? 'side' : 'inline');
-    return { mode: workspaceLayout.mode === 'inline' ? 'inline' : 'fullscreen' };
+    return { mode: appDisplayMode() };
   };
   bridge.onmessage = async ({ content }) => {
     if (workspace === currentWorkspace && workspace.view === view) {
@@ -517,6 +553,8 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
   };
   bridge.oninitialized = async () => {
     if (workspace.view !== view) { initialized(); return; }
+    clearTimeout(view.initializationTimer);
+    view.loadError = undefined;
     view.resize = new ResizeObserver(() => bridge.setHostContext({ containerDimensions: size() }));
     view.resize.observe(iframe);
     view.initialized = true;
@@ -531,13 +569,23 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
       if (workspace === currentWorkspace && workspace.view === view) $('error').textContent = error.message;
     } finally {
       view.restorePending = false;
-      if (workspace === currentWorkspace && workspace.view === view) updateComposer();
+      view.initializing = false;
+      if (workspace === currentWorkspace && workspace.view === view) {
+        updateAppStatus();
+        updateComposer();
+      }
       initialized();
     }
   };
   try {
     await bridge.connect(new PostMessageTransport(iframe.contentWindow, iframe.contentWindow));
     if (workspace.view !== view) return;
+    view.initializationTimer = setTimeout(() => {
+      if (workspace.view !== view || view.initialized) return;
+      view.initializing = false;
+      view.loadError = 'The plugin did not finish initializing.';
+      if (workspace === currentWorkspace) updateAppStatus();
+    }, 15_000);
     iframe.srcdoc = html;
     await rememberWorkspace(workspace);
     return view;
@@ -586,7 +634,7 @@ async function send() {
   const sendingChat = workspace.id;
   const message = $('message').value.trim(); $('message').value = ''; running = true; updateComposer(); $('plugins-button').disabled = true; $('error').textContent = '';
   $('messages').querySelector('.welcome')?.remove(); bubble('user', message); const answer = bubble('assistant', '');
-  let tokens = {}, stage = $('connection').value === 'simulated' ? 'Preparing simulated reply' : 'Requesting AI', started = performance.now(), done = false;
+  let tokens = {}, stage = $('connection').value === 'simulated' ? 'Preparing simulated reply' : 'Preparing request', started = performance.now(), done = false;
   $('query').hidden = false;
   const tick = () => { $('query').textContent = sendingChat !== chatId ? 'Finishing a reply in another chat…' : `${stage} · ${((performance.now() - started) / 1000).toFixed(1)}s${tokens.estimatedInputTokens ? ` · Estimated input ${tokens.estimatedInputTokens.toLocaleString()} / output ${tokens.estimatedOutputTokens.toLocaleString()} tokens` : ''}`; };
   tick(); const timer = setInterval(tick, 250);
@@ -594,6 +642,12 @@ async function send() {
     const defaultPlugin = [workspace.active, workshopId].find(id => state.plugins.some(plugin => plugin.id === id && plugin.enabled));
     const enabled = defaultPlugin ? [defaultPlugin] : [];
     const mentioned = findPluginCommand(message, () => state.plugins)?.plugin;
+    const selected = mentioned ?? state.plugins.find(plugin => plugin.id === defaultPlugin);
+    if (selected?.enabled && selected.codeModeRequired) {
+      workspace.codeModeStatus = { title: selected.name, message: 'Preparing' };
+      if (workspace === currentWorkspace) syncWorkspace();
+    }
+    if (mentioned?.enabled && (mentioned.openTool || mentioned.codeModeRequired)) await openPlugin(workspace, mentioned.id);
     const contextIds = mentioned?.enabled ? [mentioned.id] : enabled;
     const uiContext = Object.fromEntries(contextIds.filter(id => workspace.apps.get(id)?.context)
       .map(id => [id, workspace.apps.get(id).context]));
@@ -602,10 +656,26 @@ async function send() {
     const reader = response.body.getReader(), decoder = new TextDecoder(), codeModeViews = new Map(); let buffer = '';
     const event = async value => {
       if (value.type === 'estimate') tokens = value;
+      if (value.type === 'status') {
+        stage = value.message; tick();
+        if (workspace.codeModeStatus && value.message === 'Committing workflow changes…') {
+          workspace.codeModeStatus.message = stage;
+          if (workspace === currentWorkspace) updateAppStatus();
+        }
+      }
       if (value.type === 'delta') answer.content.textContent += value.text;
-      if (value.type === 'tool') { stage = `Using ${value.pluginId}: ${value.name}`; toolActivity(value, answer.item); }
+      if (value.type === 'tool') {
+        stage = `Using ${value.pluginId}: ${value.name}`;
+        toolActivity(value, answer.item);
+        if (workspace.codeModeStatus && typeof value.source === 'string') {
+          workspace.codeModeStatus.message = 'Processing';
+          if (workspace === currentWorkspace) updateAppStatus();
+        }
+      }
       if (value.type === 'app-tool') await callAppTool(workspace, value, codeModeViews);
       if (value.type === 'tool-result' && !value.app) {
+        const record = value.workflowCommit && workspace.apps.get(value.pluginId);
+        if (record && value.result.structuredContent?.run) record.result = value.result;
         if (value.resourceUri) await openPlugin(workspace, value.pluginId, value);
         else if (workspace.view?.id === value.pluginId) {
           workspace.view.record.result = value.result;
@@ -621,6 +691,8 @@ async function send() {
   } catch (error) { if (sendingChat === chatId) $('error').textContent = error.message; answer.item.classList.add('message-error'); if (!answer.content.textContent) answer.content.textContent = 'The request did not complete.'; }
   finally {
     clearInterval(timer);
+    workspace.codeModeStatus = undefined;
+    if (workspace === currentWorkspace) syncWorkspace();
     $('query').textContent = '';
     $('query').hidden = true;
     if (workspace !== currentWorkspace) await retireView(workspace);
@@ -868,6 +940,29 @@ function confirmCodeModeInstall(plugin) {
     dialog.addEventListener('close', () => resolve(dialog.returnValue === 'install'), { once: true });
   });
 }
+function chooseBundlePlugins(bundle) {
+  const dialog = $('bundle-plugins'), list = $('bundle-plugin-choices'), install = $('install-bundle-plugins');
+  $('bundle-plugin-title').textContent = 'Install plugins from ' + bundle.name;
+  const inputs = bundle.choices.map(plugin => {
+    const input = document.createElement('input');
+    input.type = 'checkbox'; input.value = plugin.id; input.disabled = plugin.installed; input.checked = !plugin.installed;
+    const label = document.createElement('label'); label.className = 'bundle-plugin-choice'; label.append(input);
+    const details = document.createElement('span'), name = document.createElement('strong'), description = document.createElement('small');
+    name.textContent = plugin.name + (plugin.installed ? ' · installed' : '');
+    description.textContent = plugin.description + (plugin.codeModeRequired ? ' Requires Windows Code Mode.' : '');
+    details.append(name, description); label.append(details);
+    return { input, label };
+  });
+  const selection = () => inputs.filter(({ input }) => !input.disabled && input.checked).map(({ input }) => input.value);
+  const update = () => { install.disabled = !selection().length; };
+  for (const { input } of inputs) input.onchange = update;
+  list.replaceChildren(...inputs.map(({ label }) => label));
+  update(); dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'install' ? selection() : undefined), { once: true });
+    dialog.showModal();
+  });
+}
 $('plugin-file').onchange = async () => {
   const input = $('plugin-file'), settings = $('plugins'), error = $('plugin-install-error');
   const file = input.files[0];
@@ -882,7 +977,10 @@ $('plugin-file').onchange = async () => {
     const payload = { bytes: btoa(binary) };
     const plugin = await api('/api/host/plugins/inspect', payload);
     if (!settings.open) return;
-    if (plugin.codeModeRequired && !(await confirmCodeModeInstall(plugin))) return;
+    if (plugin.choices?.length) {
+      payload.selected = await chooseBundlePlugins(plugin);
+      if (!payload.selected?.length) return;
+    } else if (plugin.codeModeRequired && !(await confirmCodeModeInstall(plugin))) return;
     await api('/api/host/plugins/install', payload);
     await refresh();
     pluginSettings();

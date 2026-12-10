@@ -34,15 +34,21 @@ test('plugin commands accept a space after the at sign in offline chat', async (
 test('Azure CLI authorization retries the alternate audience and leaves replay independent of sign-in', async t => {
   const recordings = path.resolve('.tmp/azure-cache-' + crypto.randomUUID());
   t.after(() => fs.rm(recordings, { recursive: true, force: true }));
-  const tokens = [], headers = [];
+  const tokens = [], headers = [], progress = [];
+  const emit = event => { if (event.type === 'status') progress.push(event.message); };
   const chat = new HostChat({
     store: new MemoryKV(), recordings, plugins: { tools: async () => ({ tools: [], mapping: {} }) },
     profiles: async () => ({
       id: 'azure-test', endpoint: 'https://sample.openai.azure.com/openai/v1/responses',
       authHeader: 'azure-cli', effort: 'none', model: 'deployment-name',
-      getCredential: async alternate => { tokens.push(alternate); return alternate ? 'alternate-token' : 'primary-token'; }
+      getCredential: async alternate => {
+        assert.equal(progress.at(-1), 'Getting token from Azure CLI…');
+        tokens.push(alternate);
+        return alternate ? 'alternate-token' : 'primary-token';
+      }
     }),
     fetcher: async (_url, init) => {
+      assert.equal(progress.at(-1), 'Requesting AI');
       headers.push(init.headers.Authorization);
       assert.equal(init.redirect, 'error');
       const request = JSON.parse(init.body);
@@ -54,12 +60,13 @@ test('Azure CLI authorization retries the alternate audience and leaves replay i
     }
   });
   const input = { message: 'Hello from Pannrum.', pluginIds: [] };
-  const live = await chat.send({ ...input, mode: 'auto' });
-  const replay = await chat.send({ ...input, mode: 'replay' });
+  const live = await chat.send({ ...input, mode: 'auto' }, emit);
+  const replay = await chat.send({ ...input, mode: 'replay' }, emit);
   assert.equal(live.messages.at(-1).text, 'Azure is ready.');
   assert.equal(replay.messages.at(-1).query.source, 'replay');
   assert.deepEqual(tokens, [false, true]);
   assert.deepEqual(headers, ['Bearer primary-token', 'Bearer alternate-token']);
+  assert.deepEqual(progress, ['Getting token from Azure CLI…', 'Requesting AI', 'Getting token from Azure CLI…', 'Requesting AI']);
 });
 
 test('Azure CLI retries a forbidden response with an explicit token audience error', async () => {

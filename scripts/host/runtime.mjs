@@ -121,23 +121,34 @@ const server = http.createServer(async (req, res) => {
     } else if (url.pathname === '/api/host/mode' && req.method === 'POST') {
       const { mode } = await readJson(request); if (!['live', 'auto', 'replay'].includes(mode)) throw Error('Invalid AI mode.'); await store.put('host/mode', mode); response = json({ mode });
     } else if (['/api/host/plugins/inspect', '/api/host/plugins/install'].includes(url.pathname) && req.method === 'POST') {
-      const { bytes } = await readJson(request, 34000000);
+      const { bytes, selected } = await readJson(request, 34000000);
       if (typeof bytes !== 'string') throw Error('Choose a .mcpb file.');
       const bundle = Buffer.from(bytes, 'base64');
-      response = url.pathname.endsWith('/inspect') ? json(plugins.inspect(bundle)) : json({ id: await plugins.install(bundle) });
+      if (url.pathname.endsWith('/inspect')) response = json(plugins.inspect(bundle));
+      else {
+        const installed = await plugins.install(bundle, selected);
+        response = json(Array.isArray(installed) ? { ids: installed } : { id: installed });
+      }
     } else if (url.pathname === '/api/host/plugins/change' && req.method === 'POST') {
       const { id, enabled, remove } = await readJson(request); if (remove) await plugins.remove(id); else await plugins.setEnabled(id, Boolean(enabled)); delete context[id]; response = json({ plugins: plugins.list() });
     } else if (url.pathname === '/api/host/plugin/open' && req.method === 'POST') {
-      const { id, toolName } = await readJson(request), plugin = await plugins.connect(id);
+      const { id, toolName, chatId } = await readJson(request);
+      if (chatId !== undefined && (typeof chatId !== 'string' || !/^[\w-]{8,80}$/.test(chatId))) throw Error('Invalid chat ID.');
+      const plugin = await plugins.connect(id);
+      const opener = toolName ?? plugin.definition?.openTool;
       const tool = plugin.tools.find(t => t._meta?.ui?.resourceUri &&
-        (toolName === undefined ? t._meta['pannrum/appTool'] !== true && !t.inputSchema.required?.length : t.name === toolName));
+        (opener === undefined ? t._meta['pannrum/appTool'] !== true && !t.inputSchema.required?.length : t.name === opener));
       if (!tool) throw Error('This plugin provides tools and skills but no launchable MCP App.');
       const resource = await plugins.resource(id, tool._meta.ui.resourceUri);
+      // Older Workflow bundles do not declare broker-owned state on their UI resource.
+      const brokerState = plugin.manifest.name === 'workflow' && Boolean(plugin.definition?.turnLifecycle);
+      const app = { id, tool: tool.name, resource, ...(brokerState && { brokerState }) };
       response = toolName === undefined ?
-        json({ id, tool: tool.name, arguments: {}, result: await plugins.call(id, tool.name, {}), resource }) :
-        json({ id, tool: tool.name, resource });
+        json({ ...app, arguments: {}, result: await plugins.call(id, tool.name, {}, { chatId, signal: aborted.signal }) }) : json(app);
     } else if (url.pathname === '/api/host/tool' && req.method === 'POST') {
-      const body = await readJson(request); response = json(await plugins.call(body.id, body.name, body.arguments));
+      const { id, name, arguments: args, chatId } = await readJson(request);
+      if (chatId !== undefined && (typeof chatId !== 'string' || !/^[\w-]{8,80}$/.test(chatId))) throw Error('Invalid chat ID.');
+      response = json(await plugins.call(id, name, args, { chatId, signal: aborted.signal }));
     } else if (url.pathname === '/api/host/context' && req.method === 'POST') {
       const { id, value } = await readJson(request, 24000); if (!plugins.plugins.get(id)?.enabled) throw Error('Unknown active plugin.'); context[id] = value; response = json({});
     } else if (url.pathname === '/api/host/history/create' && req.method === 'POST') {

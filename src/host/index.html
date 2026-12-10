@@ -25,7 +25,7 @@
 <div id="chat-divider" class="panel-divider" role="separator" aria-label="Chat width" aria-orientation="vertical" aria-controls="conversation" tabindex="0" hidden></div>
 <section id="workspace" aria-label="Plugin workspace" hidden>
  <div id="workspace-tools" hidden><strong id="workspace-name"></strong><button id="full-view" type="button">Full view</button></div>
- <div id="app-container"></div>
+ <div id="app-container"><div id="app-status" role="status" aria-live="polite" hidden><span class="app-spinner" aria-hidden="true"></span><span id="app-status-text"></span></div></div>
 </section></div>
 <dialog id="rename-chat-dialog" aria-labelledby="rename-chat-heading">
   <form>
@@ -78,6 +78,7 @@
  <form method="dialog" class="actions"><button>Close</button></form>
 </dialog>
 <dialog id="plugins"><h2>Your local plugins</h2><p>Install your own Node MCP bundles with skills. Their server code runs locally.</p><label class="upload">Install .mcpb<input id="plugin-file" type="file" accept=".mcpb,.zip"></label><p id="plugin-install-error" class="settings-error" role="alert" hidden></p><div id="plugin-settings"></div><div class="actions"><button id="close-plugins">Done</button></div></dialog>
+<dialog id="bundle-plugins" aria-labelledby="bundle-plugin-title"><form method="dialog"><h2 id="bundle-plugin-title"></h2><div id="bundle-plugin-choices"></div><div class="actions"><button value="cancel">Cancel</button><button id="install-bundle-plugins" value="install">Install selected</button></div></form></dialog>
 <dialog id="code-mode-warning" aria-labelledby="code-mode-heading" aria-describedby="code-mode-description">
   <h2 id="code-mode-heading">Code Mode required</h2>
   <p id="code-mode-description"></p>

@@ -117,162 +117,203 @@ export class HostChat {
     const metrics = { model: simulated ? 'Local simulation' : profile.model, source: simulated ? 'simulated' : mode, durationMs: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cachedInputTokens: 0, calls: 0, estimatedInputTokens: 0, estimatedOutputTokens: 0 };
     const start = performance.now(), events = [], codeRuns = [...(pending?.codeRuns ?? [])]; let reply = '';
     let azureCredential, alternateAudience = false;
+    const turns = new Map();
+    const turnFor = async tool => {
+      const lifecycle = tool.turnLifecycle;
+      if (!lifecycle) return;
+      if (turns.get(tool.id)?.ready) return turns.get(tool.id);
+      const turn = { id: tool.id, turnId: randomUUID(), complete: lifecycle.complete };
+      turns.set(tool.id, turn);
+      const result = await this.plugins.call(tool.id, lifecycle.begin, { turnId: turn.turnId }, { chatId, signal });
+      if (result.isError) throw Error(result.content?.[0]?.text ?? 'Code Mode could not start staging this workflow.');
+      turn.ready = true;
+      return turn;
+    };
     const executeTool = async (tool, args, deferResult = false) => {
-      const source = tool.run && typeof args?.source === 'string' && args.source.trim() &&
+      const source = (tool.run || tool.codeMode) && typeof args?.source === 'string' && args.source.trim() &&
         Buffer.byteLength(args.source) <= 65_536 ? args.source : undefined;
       const activity = { pluginId: tool.id, name: tool.name, source };
       if (source !== undefined) codeRuns.push(activity);
       emit({ type: 'tool', ...activity, status: 'running' });
+      const turn = await turnFor(tool);
       const result = await (tool.run ? tool.run(args, callApp, signal)
-        : tool.app ? callApp(tool.id, tool.name, args, tool.resourceUri) : this.plugins.call(tool.id, tool.name, args));
+        : tool.app ? callApp(tool.id, tool.name, args, tool.resourceUri)
+          : this.plugins.call(tool.id, tool.name, args, { chatId, turnId: turn?.turnId, signal }));
       if (result.isError) {
         const message = (result.content ?? []).filter(item => item.type === 'text').map(item => item.text).join('\n') || 'The plugin tool returned an error.';
         await this.logFailure({ kind: 'plugin-tool-error', chatId, pluginId: tool.id, tool: tool.name, message }, [profile?.credential, azureCredential]);
       }
-      const resourceUri = !result.isError && result._meta?.['pannrum/open'] !== false ? tool.resourceUri : undefined;
-      events.push({ pluginId: tool.id, name: tool.name, arguments: tool.run ? {} : args, result, app: tool.app, resourceUri });
-      if (!deferResult) emit({ type: 'tool-result', ...events.at(-1) });
+      if (!turn) {
+        const resourceUri = !result.isError && result._meta?.['pannrum/open'] !== false ? tool.resourceUri : undefined;
+        events.push({ pluginId: tool.id, name: tool.name, arguments: tool.run || tool.codeMode ? {} : args, result, app: tool.app, resourceUri });
+        if (!deferResult) emit({ type: 'tool-result', ...events.at(-1) });
+      }
       return result;
     };
-    if (simulated) {
-      const offline = mentioned && await this.plugins.offlineTool?.(mentioned.id);
-      if (offline) {
-        const result = await executeTool(offline, { prompt }, true);
-        reply = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n') || 'The plugin returned no text.';
-      } else {
-        reply = await simulatedReply(prompt, canvas ? (name, args) => executeTool({ id: 'canvas-workshop', name, app: true }, args) : undefined);
+    try {
+      if (simulated) {
+        const offline = mentioned && await this.plugins.offlineTool?.(mentioned.id);
+        if (offline) {
+          const result = await executeTool(offline, { prompt }, true);
+          reply = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n') || 'The plugin returned no text.';
+        } else {
+          reply = await simulatedReply(prompt, canvas ? (name, args) => executeTool({ id: 'canvas-workshop', name, app: true }, args) : undefined);
+        }
+        items.push({ role: 'assistant', content: reply });
+        emit({ type: 'delta', text: reply });
+        if (offline) emit({ type: 'tool-result', ...events.at(-1) });
       }
-      items.push({ role: 'assistant', content: reply });
-      emit({ type: 'delta', text: reply });
-      if (offline) emit({ type: 'tool-result', ...events.at(-1) });
-    }
-    const context = Object.fromEntries(pluginIds.map(id => [id, uiContext[id] ?? null]));
-    for (let step = 0; !simulated && step < 10; step++) {
-      const body = { model: profile.model, store: false, stream: true, max_output_tokens: 6000, reasoning: { effort: profile.effort ?? 'low' }, service_tier: profile.tier ?? 'default',
-        include: ['reasoning.encrypted_content'], input: [{ role: 'system', content: instructions + '\n\nCurrent plugin UI context:\n' + JSON.stringify(context) }, ...items], tools, parallel_tool_calls: false };
-      if (azure && profile.effort === 'none') delete body.reasoning;
-      if (azure && body.service_tier === 'default') delete body.service_tier;
-      const estimate = estimateRequest({ input: body.input, text: tools }); metrics.estimatedInputTokens += estimate.estimatedInputTokens; metrics.estimatedOutputTokens += estimate.estimatedOutputTokens;
-      emit({ type: 'estimate', ...estimate, step: step + 1 });
-      let source = 'live';
-      const live = async () => {
-        const send = async () => {
-          const key = azure ? await (azureCredential ??= profile.getCredential(alternateAudience)) : profile.credential;
-          if (!key) throw Error('This connection needs an API credential.');
-          const credential = profile.authHeader === 'api-key' ? { 'api-key': key } : { Authorization: 'Bearer ' + key };
-          const request = () => this.fetcher(profile.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', ...credential }, body: JSON.stringify(body), signal: AbortSignal.timeout(180000), ...(azure ? { redirect: 'error' } : {}) });
-          return request().catch(error => {
-            if (error.cause?.code === 'UND_ERR_CONNECT_TIMEOUT') return request();
-            throw error;
-          }).catch(error => {
-            const code = error.cause?.code ?? (error.name === 'TimeoutError' ? 'TIMEOUT' : '');
-            throw Error('Could not connect to the AI endpoint' + (/^[A-Z_0-9]+$/.test(code) ? ' (' + code + ').' : '.'));
-          });
-        };
-        let response = await send();
-        const phase = step > 0 ? 'after running plugin tools (round ' + (step + 1) + ')'
-          : tools.length ? 'while requesting a reply with plugin tools' : 'while generating a chat reply';
-        while (azure && (response.status === 401 || response.status === 403)) {
-          if (!alternateAudience && response.status === 401) {
-            await response.body?.cancel();
-          } else {
-            const denial = await readAzureInferenceFailure(response, phase);
-            if (alternateAudience || !denial.audience) {
-              await this.logFailure({ kind: 'provider-error', chatId, status: response.status,
-                code: /Azure code ([\w.-]+)/.exec(denial.error.message)?.[1],
-                requestId: /Request ID ([\w.-]+)/.exec(denial.error.message)?.[1]?.replace(/\.$/, ''), phase, message: denial.error.message },
-              [profile?.credential, azureCredential]);
-              throw denial.error;
+      const context = Object.fromEntries(pluginIds.map(id => [id, uiContext[id] ?? null]));
+      for (let step = 0; !simulated && step < 10; step++) {
+        const body = { model: profile.model, store: false, stream: true, max_output_tokens: 6000, reasoning: { effort: profile.effort ?? 'low' }, service_tier: profile.tier ?? 'default',
+          include: ['reasoning.encrypted_content'], input: [{ role: 'system', content: instructions + '\n\nCurrent plugin UI context:\n' + JSON.stringify(context) }, ...items], tools, parallel_tool_calls: false };
+        if (azure && profile.effort === 'none') delete body.reasoning;
+        if (azure && body.service_tier === 'default') delete body.service_tier;
+        const estimate = estimateRequest({ input: body.input, text: tools }); metrics.estimatedInputTokens += estimate.estimatedInputTokens; metrics.estimatedOutputTokens += estimate.estimatedOutputTokens;
+        emit({ type: 'estimate', ...estimate, step: step + 1 });
+        let source = 'live';
+        const live = async () => {
+          const send = async () => {
+            if (azure && !azureCredential) {
+              emit({ type: 'status', message: 'Getting token from Azure CLI…' });
+              azureCredential = await profile.getCredential(alternateAudience);
             }
+            const key = azure ? azureCredential : profile.credential;
+            if (!key) throw Error('This connection needs an API credential.');
+            const credential = profile.authHeader === 'api-key' ? { 'api-key': key } : { Authorization: 'Bearer ' + key };
+            const request = () => this.fetcher(profile.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', ...credential }, body: JSON.stringify(body), signal: AbortSignal.timeout(180000), ...(azure ? { redirect: 'error' } : {}) });
+            emit({ type: 'status', message: 'Requesting AI' });
+            return request().catch(error => {
+              if (error.cause?.code === 'UND_ERR_CONNECT_TIMEOUT') return request();
+              throw error;
+            }).catch(error => {
+              const code = error.cause?.code ?? (error.name === 'TimeoutError' ? 'TIMEOUT' : '');
+              throw Error('Could not connect to the AI endpoint' + (/^[A-Z_0-9]+$/.test(code) ? ' (' + code + ').' : '.'));
+            });
+          };
+          let response = await send();
+          const phase = step > 0 ? 'after running plugin tools (round ' + (step + 1) + ')'
+            : tools.length ? 'while requesting a reply with plugin tools' : 'while generating a chat reply';
+          while (azure && (response.status === 401 || response.status === 403)) {
+            if (!alternateAudience && response.status === 401) {
+              await response.body?.cancel();
+            } else {
+              const denial = await readAzureInferenceFailure(response, phase);
+              if (alternateAudience || !denial.audience) {
+                await this.logFailure({ kind: 'provider-error', chatId, status: response.status,
+                  code: /Azure code ([\w.-]+)/.exec(denial.error.message)?.[1],
+                  requestId: /Request ID ([\w.-]+)/.exec(denial.error.message)?.[1]?.replace(/\.$/, ''), phase, message: denial.error.message },
+                [profile?.credential, azureCredential]);
+                throw denial.error;
+              }
+            }
+            alternateAudience = true;
+            azureCredential = undefined;
+            response = await send();
           }
-          alternateAudience = true;
-          azureCredential = undefined;
-          response = await send();
-        }
-        if (!response.ok) {
-          const details = await providerError(response);
-          const safeBodyMessage = [401, 403].includes(response.status) ? '' : details.message;
-          const attribution = safeBodyMessage && attributedTool({ details, body, tools, mapping });
-          const pluginName = id => (this.plugins.list?.() ?? []).find(plugin => plugin.id === id)?.name ?? id;
-          const phaseText = `HTTP ${response.status} ${phase}`;
-          let message;
-          if (attribution) {
-            const name = pluginName(attribution.tool.id);
-            message = `The ${name} plugin's tool '${attribution.tool.name}' was rejected by the AI provider (${phaseText})` +
-              (safeBodyMessage ? ': ' + safeBodyMessage : '') + '. Update or disable the plugin and try again.';
-          } else {
-            message = `AI endpoint returned ${phaseText}` + (safeBodyMessage ? ': ' + safeBodyMessage : '.');
-            const pluginIds = [...new Set(Object.values(mapping).map(tool => tool.id))];
-            if (tools.length && pluginIds.length) message += ` This may be caused by an enabled plugin (${pluginIds.map(pluginName).join(', ')}).`;
+          if (!response.ok) {
+            const details = await providerError(response);
+            const safeBodyMessage = [401, 403].includes(response.status) ? '' : details.message;
+            const attribution = safeBodyMessage && attributedTool({ details, body, tools, mapping });
+            const pluginName = id => (this.plugins.list?.() ?? []).find(plugin => plugin.id === id)?.name ?? id;
+            const phaseText = `HTTP ${response.status} ${phase}`;
+            let message;
+            if (attribution) {
+              const name = pluginName(attribution.tool.id);
+              message = `The ${name} plugin's tool '${attribution.tool.name}' was rejected by the AI provider (${phaseText})` +
+                (safeBodyMessage ? ': ' + safeBodyMessage : '') + '. Update or disable the plugin and try again.';
+            } else {
+              message = `AI endpoint returned ${phaseText}` + (safeBodyMessage ? ': ' + safeBodyMessage : '.');
+              const pluginIds = [...new Set(Object.values(mapping).map(tool => tool.id))];
+              if (tools.length && pluginIds.length) message += ` This may be caused by an enabled plugin (${pluginIds.map(pluginName).join(', ')}).`;
+            }
+            const logMessage = safeBodyMessage || `AI endpoint returned HTTP ${response.status} ${phase}.`;
+            await this.logFailure({ kind: 'provider-error', chatId, status: response.status, code: details.code,
+              param: details.param, phase, message: logMessage, requestId: details.requestId,
+              ...(attribution && { pluginId: attribution.tool.id, tool: attribution.tool.name }) }, [profile?.credential, azureCredential]);
+            if (this.log?.path) message += ` Details were logged to ${this.log.path}.`;
+            throw Error(message);
           }
-          const logMessage = safeBodyMessage || `AI endpoint returned HTTP ${response.status} ${phase}.`;
-          await this.logFailure({ kind: 'provider-error', chatId, status: response.status, code: details.code,
-            param: details.param, phase, message: logMessage, requestId: details.requestId,
-            ...(attribution && { pluginId: attribution.tool.id, tool: attribution.tool.name }) }, [profile?.credential, azureCredential]);
-          if (this.log?.path) message += ` Details were logged to ${this.log.path}.`;
-          throw Error(message);
-        }
-        if (response.headers.get('content-type')?.includes('application/json')) {
-          const result = await response.json(); if (result.status !== 'completed') throw Error('The AI response did not complete.'); return result;
-        }
-        let payload;
-        await readStream(response, event => {
-          if (event.type === 'response.output_text.delta') emit({ type: 'delta', text: event.delta });
-          if (['response.completed', 'response.failed', 'response.incomplete'].includes(event.type)) payload = event.response;
-        });
-        if (!payload || payload.status !== 'completed') throw Error('The AI response did not complete. Completed tool actions remain saved locally.');
-        return payload;
-      };
-      const config = recordingConfig(mode, this.recordings, event => { if (event.type === 'hit') source = mode === 'replay' ? 'replay' : 'cache'; });
-      const payload = config ? await recordedResponse(config, profile.endpoint, profile.authHeader, body, live) : await live();
-      const usage = providerUsage(payload); for (const key of ['inputTokens', 'outputTokens', 'reasoningTokens', 'cachedInputTokens']) metrics[key] += usage[key] ?? 0;
-      metrics.calls++; metrics.source = source; metrics.serviceTier = payload.service_tier;
-      items.push(...(payload.output ?? []));
-      const calls = (payload.output ?? []).filter(item => item.type === 'function_call');
-      if (!calls.length) { reply = responseText(payload); if (source !== 'live') emit({ type: 'delta', text: reply }); break; }
-      for (const call of calls) {
-        if (!call.call_id || !call.name || typeof call.arguments !== 'string') throw Error('The model returned an invalid function call.');
-        let result;
-        try {
-          const args = JSON.parse(call.arguments);
-          if (call.name === 'host_read_skill') {
-            const skill = skills.find(s => s.id === args.skillId); if (!skill) throw Error('Unknown enabled skill.');
-            const file = args.path === 'SKILL.md' ? skill.content : await this.plugins.skillReference(skill, args.path);
-            result = { content: [{ type: 'text', text: file }] };
-          } else {
-            const tool = mapping[call.name]; if (!tool) throw Error('The model requested an unavailable plugin tool.');
-            result = await executeTool(tool, args);
+          if (response.headers.get('content-type')?.includes('application/json')) {
+            const result = await response.json(); if (result.status !== 'completed') throw Error('The AI response did not complete.'); return result;
           }
-        } catch (error) {
+          let payload;
+          await readStream(response, event => {
+            if (event.type === 'response.output_text.delta') emit({ type: 'delta', text: event.delta });
+            if (['response.completed', 'response.failed', 'response.incomplete'].includes(event.type)) payload = event.response;
+          });
+          if (!payload || payload.status !== 'completed') throw Error('The AI response did not complete. Completed tool actions remain saved locally.');
+          return payload;
+        };
+        const config = recordingConfig(mode, this.recordings, event => { if (event.type === 'hit') source = mode === 'replay' ? 'replay' : 'cache'; });
+        const payload = config ? await recordedResponse(config, profile.endpoint, profile.authHeader, body, live) : await live();
+        const usage = providerUsage(payload); for (const key of ['inputTokens', 'outputTokens', 'reasoningTokens', 'cachedInputTokens']) metrics[key] += usage[key] ?? 0;
+        metrics.calls++; metrics.source = source; metrics.serviceTier = payload.service_tier;
+        items.push(...(payload.output ?? []));
+        const calls = (payload.output ?? []).filter(item => item.type === 'function_call');
+        if (!calls.length) { reply = responseText(payload); if (source !== 'live') emit({ type: 'delta', text: reply }); break; }
+        for (const call of calls) {
+          if (!call.call_id || !call.name || typeof call.arguments !== 'string') throw Error('The model returned an invalid function call.');
+          let result;
+          try {
+            const args = JSON.parse(call.arguments);
+            if (call.name === 'host_read_skill') {
+              const skill = skills.find(s => s.id === args.skillId); if (!skill) throw Error('Unknown enabled skill.');
+              const file = args.path === 'SKILL.md' ? skill.content : await this.plugins.skillReference(skill, args.path);
+              result = { content: [{ type: 'text', text: file }] };
+            } else {
+              const tool = mapping[call.name]; if (!tool) throw Error('The model requested an unavailable plugin tool.');
+              result = await executeTool(tool, args);
+            }
+          } catch (error) {
+            const tool = mapping[call.name];
+            if (tool) await this.logFailure({ kind: 'plugin-tool-error', chatId, pluginId: tool.id, tool: tool.name,
+              message: error.message, ...(tool.run && error.codeModeDiagnostic) }, [profile?.credential, azureCredential]);
+            result = { isError: true, content: [{ type: 'text', text: error.message }] };
+            emit({ type: 'tool-error', name: call.name, message: error.message });
+          }
           const tool = mapping[call.name];
-          if (tool) await this.logFailure({ kind: 'plugin-tool-error', chatId, pluginId: tool.id, tool: tool.name,
-            message: error.message, ...(tool.run && error.codeModeDiagnostic) }, [profile?.credential, azureCredential]);
-          result = { isError: true, content: [{ type: 'text', text: error.message }] };
-          emit({ type: 'tool-error', name: call.name, message: error.message });
+          items.push({ type: 'function_call_output', call_id: call.call_id, output: JSON.stringify({ content: result.content, isError: Boolean(result.isError),
+            ...((tool?.codeMode || tool?.turnLifecycle) && { structuredContent: result.structuredContent }) }) });
         }
-        items.push({ type: 'function_call_output', call_id: call.call_id, output: JSON.stringify({ content: result.content, isError: Boolean(result.isError) }) });
+        // Durable tool-call ledger survives later provider failures. Avoid replaying actions silently.
+        const storedItems = items.map(item => item.type === 'function_call' && (mapping[item.name]?.run || mapping[item.name]?.codeMode)
+          ? { ...item, arguments: '{}' } : item);
+        const warning = turns.size
+          ? 'Uncommitted workflow changes from the prior response were discarded. Read the current workflow before retrying.'
+          : 'Some local tools may already have completed. Read current plugin state before retrying.';
+        await this.store.put('host/pending/' + chatId, { at: new Date().toISOString(), events, items: storedItems, ...(codeRuns.length && { codeRuns }), warning });
       }
-      // Durable tool-call ledger survives later provider failures. Avoid replaying actions silently.
-      const storedItems = items.map(item => item.type === 'function_call' && mapping[item.name]?.run
+      if (!reply) throw Error('Stopped after ten model rounds. Completed local actions remain saved; review the plugin before continuing.');
+      if (turns.size) emit({ type: 'status', message: 'Committing workflow changes…' });
+      for (const turn of turns.values()) {
+        if (!turn.ready) throw Error('Code Mode could not start staging this workflow.');
+        signal?.throwIfAborted();
+        const result = await this.plugins.call(turn.id, turn.complete, { turnId: turn.turnId, commit: true }, { chatId, signal });
+        if (result.isError) throw Error(result.content?.[0]?.text ?? 'Code Mode could not commit the workflow.');
+        turns.delete(turn.id);
+        events.push({ pluginId: turn.id, name: turn.complete, arguments: {}, result, workflowCommit: true });
+        emit({ type: 'tool-result', ...events.at(-1) });
+      }
+      metrics.durationMs = Math.round(performance.now() - start);
+      const messages = [...old.messages, { role: 'user', text: message }, { role: 'assistant', text: reply, query: metrics, events, ...(codeRuns.length && { codeRuns }) }];
+      const storedItems = items.map(item => item.type === 'function_call' && (mapping[item.name]?.run || mapping[item.name]?.codeMode)
         ? { ...item, arguments: '{}' } : item);
-      await this.store.put('host/pending/' + chatId, { at: new Date().toISOString(), events, items: storedItems, ...(codeRuns.length && { codeRuns }), warning: 'Some local tools may already have completed. Read current plugin state before retrying.' });
+      const saved = await this.store.transaction(async tx => {
+        const latest = await tx.get('host/chat/' + chatId) ?? old;
+        const title = latest.customTitle || latest.messages.length ? latest.title : message.trim().slice(0, 70);
+        const saved = { ...latest, title, items: storedItems, messages, queryMode: mode, profileId: profile?.id ?? 'simulated',
+          pluginIds: chatPlugins, skillIds: chatSkills, uiContext: context, updatedAt: new Date().toISOString() };
+        await tx.put('host/chat/' + chatId, saved);
+        const index = await tx.get('host/chats') ?? [];
+        await tx.put('host/chats', [{ id: chatId, title: saved.title, updatedAt: saved.updatedAt }, ...index.filter(c => c.id !== chatId)]);
+        await tx.delete('host/pending/' + chatId);
+        return saved;
+      });
+      emit({ type: 'done', chatId, reply, query: metrics }); return saved;
+    } finally {
+      await Promise.allSettled([...turns.values()].map(turn =>
+        this.plugins.call(turn.id, turn.complete, { turnId: turn.turnId, commit: false }, { chatId })));
     }
-    if (!reply) throw Error('Stopped after ten model rounds. Completed local actions remain saved; review the plugin before continuing.');
-    metrics.durationMs = Math.round(performance.now() - start);
-    const messages = [...old.messages, { role: 'user', text: message }, { role: 'assistant', text: reply, query: metrics, events, ...(codeRuns.length && { codeRuns }) }];
-    const storedItems = items.map(item => item.type === 'function_call' && mapping[item.name]?.run
-      ? { ...item, arguments: '{}' } : item);
-    const saved = await this.store.transaction(async tx => {
-      const latest = await tx.get('host/chat/' + chatId) ?? old;
-      const title = latest.customTitle || latest.messages.length ? latest.title : message.trim().slice(0, 70);
-      const saved = { ...latest, title, items: storedItems, messages, queryMode: mode, profileId: profile?.id ?? 'simulated',
-        pluginIds: chatPlugins, skillIds: chatSkills, uiContext: context, updatedAt: new Date().toISOString() };
-      await tx.put('host/chat/' + chatId, saved);
-      const index = await tx.get('host/chats') ?? [];
-      await tx.put('host/chats', [{ id: chatId, title: saved.title, updatedAt: saved.updatedAt }, ...index.filter(c => c.id !== chatId)]);
-      await tx.delete('host/pending/' + chatId);
-      return saved;
-    });
-    emit({ type: 'done', chatId, reply, query: metrics }); return saved;
   }
 }

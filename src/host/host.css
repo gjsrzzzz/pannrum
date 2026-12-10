@@ -185,3 +185,14 @@ body[data-workspace-view=full] .minimized #floating-controls { margin: 0; }
 #typescript-source .hljs-title, #typescript-source .hljs-attr, #typescript-source .hljs-built_in,
 #typescript-source .hljs-type { color: #1357a0; }
 #typescript-source .hljs-comment { color: #556983; font-style: italic; }
+.bundle-plugin-choice { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; }
+.bundle-plugin-choice strong, .bundle-plugin-choice small { display: block; }
+.bundle-plugin-choice small { margin-top: 3px; color: var(--muted); }
+#app-container { position: relative; }
+#app-container:has(#app-status:not([hidden])) { min-height: 96px; }
+#app-status[hidden] { display: none; }
+#app-status { position: absolute; z-index: 2; inset: 0; display: flex; align-items: center; justify-content: center; gap: 9px; padding: 16px; background: #fff; color: #26354e; }
+#app-status.working { inset: auto 12px 12px auto; border: 1px solid #dce2ec; border-radius: 8px; box-shadow: 0 2px 8px #17243b20; padding: 9px 12px; pointer-events: none; }
+.app-spinner { width: 15px; height: 15px; border: 2px solid #c9d6ef; border-top-color: #3459b8; border-radius: 50%; flex: none; animation: app-spin .75s linear infinite; }
+@keyframes app-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .app-spinner { animation: none; } }

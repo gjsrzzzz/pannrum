@@ -4,6 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { SafeZip } from '../../src/portable/zip.ts';
+import { isPluginTool, pluginDefinitions } from './plugin-definitions.mjs';
+
+const selectionsFile = '.installed-plugins.json';
 
 export function validateManifest(value) {
   if (!value || !['0.1', '0.2', '0.3', '0.4'].includes(value.manifest_version) || !/^[a-z][a-z0-9-]{1,60}$/.test(value.name) || !/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(value.version) || !value.author?.name || !value.description) throw Error('The plugin needs a valid MCPB manifest, name, version, description and author.');
@@ -13,6 +16,7 @@ export function validateManifest(value) {
   const config = value.server.mcp_config;
   if (config?.command && config.command !== 'node') throw Error('Use the host-provided Node runtime.');
   if (config?.env && Object.keys(config.env).some(k => /^(PATH|NODE_OPTIONS|OPENAI_API_KEY|AZURE_OPENAI_API_KEY)$/i.test(k))) throw Error('Plugins cannot override runtime settings or receive host model credentials.');
+  pluginDefinitions(value);
   return value;
 }
 
@@ -58,7 +62,9 @@ export class PluginManager {
   }
   inspect(bytes) {
     const { manifest } = readBundle(bytes);
-    return { name: manifest.display_name ?? manifest.name, ...this.codeModeStatus(manifest) };
+    const choices = pluginDefinitions(manifest).map(definition => ({ id: definition.id, name: definition.displayName,
+      description: definition.description, codeModeRequired: Boolean(definition.codeModeRequired), installed: this.plugins.has(definition.id) }));
+    return { name: manifest.display_name ?? manifest.name, ...this.codeModeStatus(manifest), ...(choices.length && { choices }) };
   }
   async discover() {
     const disabled = await this.store.get('host/disabledPlugins') ?? [];
@@ -67,20 +73,46 @@ export class PluginManager {
         if (!/^[a-z][a-z0-9-]{1,60}$/.test(name)) continue;
         const folder = path.join(root, name), manifest = validateManifest(JSON.parse(await fs.readFile(path.join(folder, 'manifest.json'), 'utf8')));
         if (manifest.name !== name) throw Error('Plugin folder and manifest name differ.');
-        const old = this.plugins.get(name); if (old?.client) await old.client.close();
-        this.plugins.set(name, { folder, manifest, skills: await skillsIn(folder), enabled: !disabled.includes(name), status: 'stopped', bundled: root === this.bundled });
+        const saved = await fs.readFile(path.join(folder, selectionsFile), 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error; });
+        this.register(folder, manifest, await skillsIn(folder), disabled, root === this.bundled, saved && JSON.parse(saved));
       }
     }
   }
+  register(folder, manifest, skills, disabled, bundled, selected) {
+    const definitions = pluginDefinitions(manifest);
+    const bundle = { folder, manifest, skills, status: 'stopped', bundled };
+    if (!definitions.length) {
+      this.plugins.set(manifest.name, { ...bundle, enabled: !disabled.includes(manifest.name) });
+      return;
+    }
+    for (const definition of definitions.filter(item => !selected || selected.includes(item.id))) {
+      if (this.plugins.has(definition.id)) throw Error(`Another plugin already uses ${definition.id}.`);
+      this.plugins.set(definition.id, { ...bundle, bundle, definition, enabled: !disabled.includes(definition.id) });
+    }
+  }
   list() { return [...this.plugins.values()].map(p => {
-    const { codeModeRequired, codeModeError } = this.codeModeStatus(p.manifest);
-    return { id: p.manifest.name, name: p.manifest.display_name ?? p.manifest.name, description: p.manifest.description, version: p.manifest.version, author: p.manifest.author.name,
-      enabled: p.enabled && !codeModeError, status: codeModeError ? 'error' : p.status, error: codeModeError ?? p.error, bundled: p.bundled,
+    const def = p.definition;
+    const { codeModeRequired, codeModeError } = def ? { codeModeRequired: Boolean(def.codeModeRequired),
+      codeModeError: def.codeModeRequired && process.platform !== 'win32' ? 'This plugin requires Windows Code Mode.' : undefined } : this.codeModeStatus(p.manifest);
+    const connection = p.bundle ?? p;
+    return { id: def?.id ?? p.manifest.name, name: def?.displayName ?? p.manifest.display_name ?? p.manifest.name, description: def?.description ?? p.manifest.description, version: p.manifest.version, author: p.manifest.author.name,
+      enabled: p.enabled && !codeModeError, status: codeModeError ? 'error' : connection.status, error: codeModeError ?? connection.error, bundled: p.bundled,
+      ...(def && { openTool: def.openTool }),
       codeModeRequired, codeModeError,
       skills: p.skills.map(({ name, description }) => ({ name, description })) };
   }); }
   async connect(id) {
     const plugin = this.plugins.get(id); if (!plugin?.enabled) throw Error('Enable the plugin before opening or using it.');
+    if (plugin.definition?.codeModeRequired && process.platform !== 'win32') throw Error('This plugin requires Windows Code Mode.');
+    const connection = plugin.bundle ?? plugin;
+    await this.connectBundle(connection, plugin.manifest.name);
+    if (plugin.definition) {
+      plugin.tools = connection.tools.filter(tool => isPluginTool(plugin.definition, tool.name));
+      if (!plugin.tools.some(tool => tool.name === plugin.definition.openTool && tool._meta?.ui?.resourceUri)) throw Error('The selected plugin has no registered app opener.');
+    }
+    return plugin;
+  }
+  async connectBundle(plugin, id) {
     const definition = this.codeModeDefinition(plugin.manifest);
     if (plugin.client) return plugin;
     if (plugin.connecting) return plugin.connecting;
@@ -112,12 +144,19 @@ export class PluginManager {
     })();
     try { return await plugin.connecting; } finally { plugin.connecting = undefined; }
   }
-  async call(id, name, args = {}) {
+  async call(id, name, args = {}, { chatId, turnId, signal } = {}) {
     const plugin = await this.connect(id);
     if (!plugin.tools.some(t => t.name === name)) throw Error('Unknown plugin tool.');
-    return plugin.client.callTool({ name, arguments: args }, undefined, { timeout: 60000 });
+    const meta = { ...(chatId && { 'io.pannrum.chatId': chatId }), ...(turnId && { 'io.pannrum.turnId': turnId }) };
+    return (plugin.bundle ?? plugin).client.callTool({ name, arguments: args, ...((chatId || turnId) && { _meta: meta }) },
+      undefined, { timeout: 60000, signal });
   }
-  async resource(id, uri) { if (!uri.startsWith('ui://')) throw Error('Only MCP App resources can be opened.'); return (await this.connect(id)).client.readResource({ uri }); }
+  async resource(id, uri) {
+    if (!uri.startsWith('ui://')) throw Error('Only MCP App resources can be opened.');
+    const plugin = await this.connect(id);
+    if (plugin.definition && !plugin.tools.some(tool => tool._meta?.ui?.resourceUri === uri)) throw Error('The UI resource is not part of this plugin.');
+    return (plugin.bundle ?? plugin).client.readResource({ uri });
+  }
   async offlineTool(id) {
     const plugin = await this.connect(id);
     const tool = plugin.tools.find(item => item._meta?.['pannrum/offlinePrompt'] === true);
@@ -136,7 +175,7 @@ export class PluginManager {
         if (!appTools) continue;
         const name = id.replaceAll('-', '_') + '__run_typescript';
         const { bindings, opener, uri } = plugin.codeMode;
-        mapping[name] = { id, name: 'run_typescript', app: true,
+        mapping[name] = { id, name: 'run_typescript', app: true, codeMode: true,
           run: (args, callApp, signal) => this.codeMode.runDocx({ directory: this.codeMode.directory, bindings, args, signal,
             callApp: (name, args, deadline) => callApp(id, name, args, uri, { opener, signal: deadline }) }) };
         tools.push({ type: 'function', name, description: this.codeMode.toolDescription(bindings),
@@ -148,9 +187,13 @@ export class PluginManager {
         const resourceUri = tool._meta?.ui?.resourceUri;
         const app = tool._meta?.['pannrum/appTool'] === true;
         if (app && (!appTools || typeof resourceUri !== 'string' || !resourceUri.startsWith('ui://'))) continue;
-        const name = `${id.replaceAll('-', '_')}__${tool.name}`;
+        const alias = plugin.definition && tool.name.startsWith(plugin.definition.toolPrefix) ? tool.name.slice(plugin.definition.toolPrefix.length) : tool.name;
+        const name = `${id.replaceAll('-', '_')}__${alias}`;
         if (name.length > 64 || !/^[\w-]+$/.test(name)) throw Error('Tool names must fit the model function-name limit.');
-        mapping[name] = { id, name: tool.name, resourceUri, ...(app && { app }) };
+        const codeMode = tool._meta?.['io.pannrum.codeMode'] === true || (plugin.definition?.codeModeRequired && alias === 'run_typescript');
+        const turnLifecycle = plugin.definition?.turnLifecycle;
+        mapping[name] = { id, name: tool.name, resourceUri, ...(app && { app }), ...(codeMode && { codeMode: true }),
+          ...(turnLifecycle && { turnLifecycle }) };
         tools.push({ type: 'function', name, description: tool.description ?? tool.name, parameters: tool.inputSchema, strict: false });
       }
     }
@@ -158,12 +201,20 @@ export class PluginManager {
   }
   async setEnabled(id, enabled) {
     const plugin = this.plugins.get(id); if (!plugin) throw Error('Unknown plugin.');
-    if (!enabled) { await plugin.client?.close(); plugin.client = undefined; }
     plugin.enabled = enabled;
-    await this.store.put('host/disabledPlugins', [...this.plugins.values()].filter(p => !p.enabled).map(p => p.manifest.name));
+    const connection = plugin.bundle ?? plugin;
+    if (!enabled && (!plugin.bundle || ![...this.plugins.values()].some(p => p.bundle === plugin.bundle && p.enabled))) {
+      await connection.client?.close(); connection.client = undefined;
+    }
+    await this.store.put('host/disabledPlugins', [...this.plugins].filter(([, p]) => !p.enabled).map(([id]) => id));
   }
-  async install(bytes) {
+  async install(bytes, selection) {
     const { zip, manifest } = readBundle(bytes);
+    const definitions = pluginDefinitions(manifest);
+    const selected = selection ?? definitions.map(item => item.id);
+    if (definitions.length && (!Array.isArray(selected) || !selected.length || new Set(selected).size !== selected.length ||
+        selected.some(id => !definitions.some(definition => definition.id === id) || this.plugins.has(id)))) throw Error('Choose available plugins from the bundle.');
+    if (!definitions.length && this.plugins.has(manifest.name)) throw Error('Remove the existing plugin before installing another version.');
     if (this.plugins.get(manifest.name)?.bundled) throw Error('The bundled plugin is updated with the application. Use a different name for your other plugins.');
     const root = path.join(this.data, 'host', 'plugins'); await fs.mkdir(root, { recursive: true });
     const temporary = path.join(root, 'install-' + randomUUID()); await fs.mkdir(temporary);
@@ -172,22 +223,45 @@ export class PluginManager {
       for (const entry of zip.entries) {
         if (entry.name.endsWith('/')) continue;
         if (filenames.has(entry.name.toLowerCase())) throw Error('Plugin filenames must be unique on Windows.'); filenames.add(entry.name.toLowerCase());
+        if (entry.name.toLowerCase() === selectionsFile) throw Error('The bundle uses a reserved installer filename.');
         if (entry.name.split('/').some(part => !part || part.endsWith('.') || part.endsWith(' ') || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part))) throw Error('Unsupported plugin filename.');
         const target = path.resolve(temporary, entry.name); if (!target.startsWith(temporary + path.sep)) throw Error('Plugin paths must stay inside its folder.');
         await fs.mkdir(path.dirname(target), { recursive: true }); await fs.writeFile(target, zip.read(entry.name));
       }
       await fs.access(path.join(temporary, manifest.server.entry_point)); await skillsIn(temporary);
       const target = path.join(root, manifest.name);
+      const old = [...this.plugins].filter(([, plugin]) => plugin.folder === target);
+      if (old.length) {
+        if (!definitions.length || old.some(([, plugin]) => !plugin.bundle || plugin.manifest.version !== manifest.version)) {
+          throw Error('Remove the existing version of the bundle before updating it.');
+        }
+        const installed = old[0][1].bundle;
+        const additions = pluginDefinitions(installed.manifest).filter(definition => selected.includes(definition.id));
+        if (additions.length !== selected.length) throw Error('The selected plugins are missing from the installed bundle.');
+        await this.writeSelection(target, [...old.map(([id]) => id), ...selected]);
+        for (const definition of additions) this.plugins.set(definition.id, { ...installed, bundle: installed, definition, enabled: true });
+        return selected;
+      }
       if (await fs.access(target).then(() => true, () => false)) throw Error('Remove the existing plugin before installing another version.');
-      await fs.rename(temporary, target); await this.discover(); return manifest.name;
+      if (definitions.length) await this.writeSelection(temporary, selected);
+      await fs.rename(temporary, target);
+      this.register(target, manifest, await skillsIn(target), [], false, selected);
+      return definitions.length ? selected : manifest.name;
     } finally { await fs.rm(temporary, { recursive: true, force: true }); }
+  }
+  async writeSelection(folder, selection) {
+    const target = path.join(folder, selectionsFile), temporary = target + '-' + randomUUID();
+    try { await fs.writeFile(temporary, JSON.stringify(selection), { flag: 'wx' }); await fs.rename(temporary, target); }
+    finally { await fs.rm(temporary, { force: true }); }
   }
   async remove(id) {
     const plugin = this.plugins.get(id); if (!plugin || plugin.bundled) throw Error('Only imported plugins can be removed.');
-    await plugin.client?.close();
     const root = path.resolve(this.data, 'host', 'plugins'), target = path.resolve(plugin.folder);
-    if (target !== path.join(root, id)) throw Error('Invalid plugin folder.');
-    await fs.rm(target, { recursive: true }); this.plugins.delete(id);
+    if (target !== path.join(root, plugin.manifest.name)) throw Error('Invalid plugin folder.');
+    const siblings = plugin.bundle ? [...this.plugins].filter(([otherId, other]) => otherId !== id && other.bundle === plugin.bundle) : [];
+    if (siblings.length) await this.writeSelection(target, siblings.map(([otherId]) => otherId));
+    else { await (plugin.bundle ?? plugin).client?.close(); await fs.rm(target, { recursive: true }); }
+    this.plugins.delete(id);
   }
-  async close() { await Promise.allSettled([...this.plugins.values()].map(p => p.client?.close())); }
+  async close() { await Promise.allSettled([...new Set([...this.plugins.values()].map(p => p.bundle ?? p))].map(p => p.client?.close())); }
 }
