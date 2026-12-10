@@ -353,13 +353,15 @@ function renderTrash() {
   }
   if (Number.isFinite(nextExpiry)) trashRenderTimer = setTimeout(renderTrash, nextExpiry - now);
 }
-function appDisplayMode() {
-  return workspaceLayout.mode === 'inline' ? 'inline' : 'fullscreen';
+function appDisplayMode(view) {
+  const mode = workspaceLayout.mode;
+  const expanded = view?.fullscreenLayout ? mode === 'full' : mode !== 'inline';
+  return expanded ? 'fullscreen' : 'inline';
 }
 function display(mode) {
   const view = currentWorkspace?.view;
   workspaceLayout.set(mode, view?.iframe.title ?? currentWorkspace?.opening?.title ?? currentWorkspace?.codeModeStatus?.title);
-  view?.bridge.setHostContext({ displayMode: appDisplayMode(), availableDisplayModes: ['inline', 'fullscreen'] });
+  view?.bridge.setHostContext({ displayMode: appDisplayMode(view), availableDisplayModes: ['inline', 'fullscreen'] });
   $('layout').dispatchEvent(new Event('layoutchange'));
 }
 function updateAppStatus() {
@@ -485,7 +487,7 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
   }, { hostContext: { displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'], containerDimensions: size(), theme: 'light', locale: navigator.language } });
   let initialized;
   const ready = new Promise(resolve => { initialized = resolve; });
-  const view = { id, record, iframe, bridge, ready, supportsWorkspace,
+  const view = { id, record, iframe, bridge, ready, supportsWorkspace, fullscreenLayout: resource._meta?.['io.pannrum.fullscreen'] === true,
     initialized: false, initializing: true, restorePending: supportsWorkspace && Boolean(record.snapshot) };
   workspace.opening = undefined;
   workspace.view = view;
@@ -508,8 +510,15 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
   };
   bridge.onrequestdisplaymode = async ({ mode }) => {
     if (workspace !== currentWorkspace || workspace.view !== view) return { mode: 'inline' };
-    display(mode === 'fullscreen' || workspaceLayout.mode === 'full' ? 'side' : 'inline');
-    return { mode: appDisplayMode() };
+    if (!view.fullscreenLayout) {
+      display(mode === 'fullscreen' || workspaceLayout.mode === 'full' ? 'side' : 'inline');
+    } else if (mode === 'fullscreen') {
+      if (workspaceLayout.mode !== 'full') view.modeBeforeFullscreen = workspaceLayout.mode;
+      display('full');
+    } else {
+      display(view.modeBeforeFullscreen ?? 'inline');
+    }
+    return { mode: appDisplayMode(view) };
   };
   bridge.onmessage = async ({ content }) => {
     if (workspace === currentWorkspace && workspace.view === view) {
