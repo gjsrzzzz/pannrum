@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 import { harness } from './harness.mjs';
+import { SafeZip } from '../../src/portable/zip.ts';
 
 test('Santa Delivery restores live broker state and starts fresh after a desktop restart', { timeout: 45_000,
   skip: !existsSync(resolve('../pannrum-workflow/dist/workflow.mcpb')) || !existsSync('C:/Program Files/Google/Chrome/Application/chrome.exe') }, async t => {
@@ -100,9 +101,11 @@ test('Desktop shows Code Mode activity and TypeScript while keeping provisional 
   page.on('pageerror', error => console.log('browser error:', error.message));
   await page.goto(host.launch.url);
   await page.getByRole('button', { name: 'Plugins & skills', exact: true }).click();
-  await page.locator('#plugin-file').setInputFiles(resolve('../pannrum-workflow/dist/workflow.mcpb'));
+  const bundle = resolve('../pannrum-workflow/dist/workflow.mcpb');
+  const manifest = JSON.parse(new TextDecoder().decode(new SafeZip(await readFile(bundle)).read('manifest.json', 32_000)));
+  await page.locator('#plugin-file').setInputFiles(bundle);
   await page.getByRole('button', { name: 'Install selected' }).click();
-  await page.locator('#plugin-settings').getByText(/Workflow · 0\.3\./).waitFor();
+  await page.locator('#plugin-settings').getByText(`Workflow · ${manifest.version} · ${manifest.author.name}`, { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Done', exact: true }).click();
   await page.locator('#connection').selectOption(profile.value.id);
   await page.locator('#mode').selectOption('live');

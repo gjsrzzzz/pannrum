@@ -10,6 +10,7 @@ import { isPluginTool, pluginDefinitions } from './plugin-definitions.mjs';
 const selectionsFile = '.installed-plugins.json';
 const backupPrefix = '.replace-';
 const packageName = /^[a-z][a-z0-9-]{1,60}$/;
+const brokerProtocol = manifest => manifest._meta?.['io.pannrum.plugins']?.brokerProtocolVersion;
 
 async function exists(file) {
   return fs.access(file).then(() => true, error => {
@@ -27,6 +28,7 @@ export function validateManifest(value) {
   if (config?.command && config.command !== 'node') throw Error('Use the host-provided Node runtime.');
   if (config?.env && Object.keys(config.env).some(k => /^(PATH|NODE_OPTIONS|OPENAI_API_KEY|AZURE_OPENAI_API_KEY)$/i.test(k))) throw Error('Plugins cannot override runtime settings or receive host model credentials.');
   pluginDefinitions(value);
+  if (brokerProtocol(value) !== undefined && brokerProtocol(value) !== 1) throw Error('Unsupported Code Mode broker protocol.');
   return value;
 }
 
@@ -63,7 +65,11 @@ export class PluginManager {
     return this.codeMode.definitionFor(manifest);
   }
   codeModeError(manifest) {
-    try { this.codeModeDefinition(manifest); }
+    try {
+      this.codeModeDefinition(manifest);
+      if (brokerProtocol(manifest) === 1 && (!this.codeMode?.broker || !this.codeMode.runnerAvailable(this.codeMode.directory)))
+        throw Error('This plugin requires the host Code Mode broker and sandbox.');
+    }
     catch (error) { return error.message; }
   }
   codeModeStatus(manifest) {
@@ -122,7 +128,7 @@ export class PluginManager {
   list() { return [...this.plugins.values()].map(p => {
     const def = p.definition;
     const { codeModeRequired, codeModeError } = def ? { codeModeRequired: Boolean(def.codeModeRequired),
-      codeModeError: def.codeModeRequired && process.platform !== 'win32' ? 'This plugin requires Windows Code Mode.' : undefined } : this.codeModeStatus(p.manifest);
+      codeModeError: def.codeModeRequired && process.platform !== 'win32' ? 'This plugin requires Windows Code Mode.' : this.codeModeError(p.manifest) } : this.codeModeStatus(p.manifest);
     const connection = p.bundle ?? p;
     return { id: def?.id ?? p.manifest.name, name: def?.displayName ?? p.manifest.display_name ?? p.manifest.name, description: def?.description ?? p.manifest.description, version: p.manifest.version, author: p.manifest.author.name,
       enabled: p.enabled && !codeModeError, status: codeModeError ? 'error' : connection.status, error: codeModeError ?? connection.error, bundled: p.bundled,
@@ -133,6 +139,8 @@ export class PluginManager {
   async connect(id) {
     const plugin = this.plugins.get(id); if (!plugin?.enabled) throw Error('Enable the plugin before opening or using it.');
     if (plugin.definition?.codeModeRequired && process.platform !== 'win32') throw Error('This plugin requires Windows Code Mode.');
+    const codeModeError = this.codeModeError(plugin.manifest);
+    if (codeModeError) throw Error(codeModeError);
     const connection = plugin.bundle ?? plugin;
     await this.connectBundle(connection, plugin.manifest.name);
     if (plugin.definition) {
@@ -161,7 +169,8 @@ export class PluginManager {
       const args = config.args?.map(substitute) ?? [path.join(plugin.folder, plugin.manifest.server.entry_point)];
       if (path.resolve(args[0]) !== path.resolve(plugin.folder, plugin.manifest.server.entry_point)) throw Error('The first server argument must be the declared entry point.');
       const client = new Client({ name: 'Local Chat Host', version: '0.1.0' }, { capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } } });
-      const transport = new StdioClientTransport({ command: process.execPath, args, cwd: plugin.folder, env, stderr: 'pipe' });
+      const launchArgs = brokerProtocol(plugin.manifest) === 1 ? [args[0], '--code-mode-broker', this.codeMode.broker] : args;
+      const transport = new StdioClientTransport({ command: process.execPath, args: launchArgs, cwd: plugin.folder, env, stderr: 'pipe' });
       transport.stderr?.on('data', () => {});
       try {
         await client.connect(transport, { timeout: 60000 });

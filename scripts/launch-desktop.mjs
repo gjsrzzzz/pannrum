@@ -25,7 +25,7 @@ async function launch() {
     const codeModeRuntime = path.join(runtime, 'codemode');
     await fs.mkdir(codeModeRuntime, { recursive: true });
     for (const asset of ['host.cjs', 'host-public', 'plugins/canvas-workshop',
-      'codemode/controller.cjs', 'codemode/worker.cjs', 'codemode/launch.exe'])
+      'codemode/controller.cjs', 'codemode/mcp-broker.cjs', 'codemode/worker.cjs', 'codemode/launch.exe'])
       await fs.cp(path.join(resources, asset), path.join(runtime, asset), { recursive: true });
     for (const name of ['node.exe', 'NODE_LICENSE.txt']) {
       await fs.copyFile(path.join(runtime, name), path.join(codeModeRuntime, name), fs.constants.COPYFILE_EXCL)

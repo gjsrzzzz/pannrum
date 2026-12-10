@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { Readable } from 'node:stream';
@@ -47,8 +48,10 @@ async function purgeTrash() {
 await scheduleTrash();
 const codeModeDirectory = path.join(runtime, 'codemode');
 const controller = path.join(codeModeDirectory, 'controller.cjs');
+const broker = path.join(codeModeDirectory, 'mcp-broker.cjs');
 const codeMode = await fs.access(controller).then(() => ({
   ...createRequire(path.resolve(process.argv[1]))(controller), directory: codeModeDirectory,
+  broker: existsSync(broker) ? broker : undefined,
 }), () => null);
 const plugins = new PluginManager({ data, bundled, store, codeMode }); await plugins.discover();
 const context = Object.create(null), busy = new Set(), appCalls = new Map();
