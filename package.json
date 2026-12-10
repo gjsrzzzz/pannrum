@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "description": "A local Windows MCP Apps host with Canvas Workshop.",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "build": "node scripts/build-host.mjs",
     "start": "npm run build && node src-tauri/resources/host.cjs",
@@ -25,5 +27,8 @@
     "@tauri-apps/cli": "2.13.0",
     "esbuild": "0.28.2",
     "playwright-core": "1.65.1"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
   }
 }
