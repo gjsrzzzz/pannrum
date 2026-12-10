@@ -188,6 +188,8 @@ body[data-workspace-view=full] .minimized #floating-controls { margin: 0; }
 .bundle-plugin-choice { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; }
 .bundle-plugin-choice strong, .bundle-plugin-choice small { display: block; }
 .bundle-plugin-choice small { margin-top: 3px; color: var(--muted); }
+.plugin-versions { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 20px; }
+.plugin-versions dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 #app-container { position: relative; }
 #app-container:has(#app-status:not([hidden])) { min-height: 96px; }
 #app-status[hidden] { display: none; }

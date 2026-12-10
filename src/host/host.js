@@ -353,15 +353,13 @@ function renderTrash() {
   }
   if (Number.isFinite(nextExpiry)) trashRenderTimer = setTimeout(renderTrash, nextExpiry - now);
 }
-function appDisplayMode(view) {
-  const mode = workspaceLayout.mode;
-  const expanded = view?.fullscreenLayout ? mode === 'full' : mode !== 'inline';
-  return expanded ? 'fullscreen' : 'inline';
+function appDisplayMode() {
+  return workspaceLayout.mode === 'inline' ? 'inline' : 'fullscreen';
 }
 function display(mode) {
   const view = currentWorkspace?.view;
   workspaceLayout.set(mode, view?.iframe.title ?? currentWorkspace?.opening?.title ?? currentWorkspace?.codeModeStatus?.title);
-  view?.bridge.setHostContext({ displayMode: appDisplayMode(view), availableDisplayModes: ['inline', 'fullscreen'] });
+  view?.bridge.setHostContext({ displayMode: appDisplayMode(), availableDisplayModes: ['inline', 'fullscreen'] });
   $('layout').dispatchEvent(new Event('layoutchange'));
 }
 function updateAppStatus() {
@@ -487,7 +485,7 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
   }, { hostContext: { displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'], containerDimensions: size(), theme: 'light', locale: navigator.language } });
   let initialized;
   const ready = new Promise(resolve => { initialized = resolve; });
-  const view = { id, record, iframe, bridge, ready, supportsWorkspace, fullscreenLayout: resource._meta?.['io.pannrum.fullscreen'] === true,
+  const view = { id, record, iframe, bridge, ready, supportsWorkspace,
     initialized: false, initializing: true, restorePending: supportsWorkspace && Boolean(record.snapshot) };
   workspace.opening = undefined;
   workspace.view = view;
@@ -510,15 +508,9 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
   };
   bridge.onrequestdisplaymode = async ({ mode }) => {
     if (workspace !== currentWorkspace || workspace.view !== view) return { mode: 'inline' };
-    if (!view.fullscreenLayout) {
-      display(mode === 'fullscreen' || workspaceLayout.mode === 'full' ? 'side' : 'inline');
-    } else if (mode === 'fullscreen') {
-      if (workspaceLayout.mode !== 'full') view.modeBeforeFullscreen = workspaceLayout.mode;
-      display('full');
-    } else {
-      display(view.modeBeforeFullscreen ?? 'inline');
-    }
-    return { mode: appDisplayMode(view) };
+    // The host's Full view control owns window fullscreen. The MCP fullscreen mode maps to the side dock.
+    display(mode === 'fullscreen' || workspaceLayout.mode === 'full' ? 'side' : 'inline');
+    return { mode: appDisplayMode() };
   };
   bridge.onmessage = async ({ content }) => {
     if (workspace === currentWorkspace && workspace.view === view) {
@@ -949,15 +941,28 @@ function confirmCodeModeInstall(plugin) {
     dialog.addEventListener('close', () => resolve(dialog.returnValue === 'install'), { once: true });
   });
 }
+function confirmPluginReplacement(plugin) {
+  const dialog = $('replace-plugin');
+  $('replace-plugin-heading').textContent = `Replace ${plugin.name}?`;
+  $('installed-plugin-version').textContent = plugin.replacement.version;
+  $('new-plugin-version').textContent = plugin.version;
+  $('replace-plugin-requirement').hidden = !plugin.codeModeRequired && !plugin.choices?.some(choice => choice.codeModeRequired);
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'replace'), { once: true });
+    dialog.showModal();
+  });
+}
 function chooseBundlePlugins(bundle) {
   const dialog = $('bundle-plugins'), list = $('bundle-plugin-choices'), install = $('install-bundle-plugins');
-  $('bundle-plugin-title').textContent = 'Install plugins from ' + bundle.name;
+  $('bundle-plugin-title').textContent = bundle.replacement ? `Choose plugins for ${bundle.name}` : `Install plugins from ${bundle.name}`;
   const inputs = bundle.choices.map(plugin => {
     const input = document.createElement('input');
-    input.type = 'checkbox'; input.value = plugin.id; input.disabled = plugin.installed; input.checked = !plugin.installed;
+    input.type = 'checkbox'; input.value = plugin.id; input.disabled = plugin.unavailable;
+    input.checked = !plugin.unavailable && (!bundle.replacement || plugin.installed);
     const label = document.createElement('label'); label.className = 'bundle-plugin-choice'; label.append(input);
     const details = document.createElement('span'), name = document.createElement('strong'), description = document.createElement('small');
-    name.textContent = plugin.name + (plugin.installed ? ' · installed' : '');
+    name.textContent = plugin.name + (plugin.unavailable ? ' · used by another bundle' : plugin.installed ? ' · installed' : '');
     description.textContent = plugin.description + (plugin.codeModeRequired ? ' Requires Windows Code Mode.' : '');
     details.append(name, description); label.append(details);
     return { input, label };
@@ -971,6 +976,23 @@ function chooseBundlePlugins(bundle) {
     dialog.addEventListener('close', () => resolve(dialog.returnValue === 'install' ? selection() : undefined), { once: true });
     dialog.showModal();
   });
+}
+async function refreshReplacedPlugins(replaced) {
+  const available = new Set(state.plugins.map(plugin => plugin.id));
+  for (const workspace of workspaces.values()) {
+    if (workspace.view && replaced.includes(workspace.view.id)) {
+      workspace.request++;
+      workspace.opening = undefined;
+      await retireView(workspace);
+    }
+    for (const id of replaced) {
+      const cached = workspace.apps.get(id);
+      if (cached?.snapshot && available.has(id)) workspace.apps.set(id, { snapshot: cached.snapshot });
+      else workspace.apps.delete(id);
+    }
+    if (replaced.includes(workspace.active) && !available.has(workspace.active)) workspace.active = null;
+    await rememberWorkspace(workspace);
+  }
 }
 $('plugin-file').onchange = async () => {
   const input = $('plugin-file'), settings = $('plugins'), error = $('plugin-install-error');
@@ -986,12 +1008,18 @@ $('plugin-file').onchange = async () => {
     const payload = { bytes: btoa(binary) };
     const plugin = await api('/api/host/plugins/inspect', payload);
     if (!settings.open) return;
+    if (plugin.replacement) {
+      if (!(await confirmPluginReplacement(plugin)) || !settings.open) return;
+      payload.replacementId = plugin.replacement.id;
+    }
     if (plugin.choices?.length) {
-      payload.selected = await chooseBundlePlugins(plugin);
-      if (!payload.selected?.length) return;
-    } else if (plugin.codeModeRequired && !(await confirmCodeModeInstall(plugin))) return;
-    await api('/api/host/plugins/install', payload);
+      const available = plugin.choices.filter(choice => !choice.unavailable);
+      payload.selected = plugin.replacement && available.length === 1 ? [available[0].id] : await chooseBundlePlugins(plugin);
+      if (!payload.selected?.length || !settings.open) return;
+    } else if (!plugin.replacement && plugin.codeModeRequired && !(await confirmCodeModeInstall(plugin))) return;
+    const installed = await api('/api/host/plugins/install', payload);
     await refresh();
+    if (installed.replaced?.length) await refreshReplacedPlugins(installed.replaced);
     pluginSettings();
   } catch (failure) {
     error.textContent = failure.message;

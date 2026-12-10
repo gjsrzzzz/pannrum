@@ -4,12 +4,22 @@ import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { SafeZip } from '../../src/portable/zip.ts';
+import { Mutex } from '../../src/core/util.ts';
 import { isPluginTool, pluginDefinitions } from './plugin-definitions.mjs';
 
 const selectionsFile = '.installed-plugins.json';
+const backupPrefix = '.replace-';
+const packageName = /^[a-z][a-z0-9-]{1,60}$/;
+
+async function exists(file) {
+  return fs.access(file).then(() => true, error => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  });
+}
 
 export function validateManifest(value) {
-  if (!value || !['0.1', '0.2', '0.3', '0.4'].includes(value.manifest_version) || !/^[a-z][a-z0-9-]{1,60}$/.test(value.name) || !/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(value.version) || !value.author?.name || !value.description) throw Error('The plugin needs a valid MCPB manifest, name, version, description and author.');
+  if (!value || !['0.1', '0.2', '0.3', '0.4'].includes(value.manifest_version) || typeof value.name !== 'string' || !packageName.test(value.name) || !/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(value.version) || !value.author?.name || !value.description) throw Error('The plugin needs a valid MCPB manifest, name, version, description and author.');
   if (value.server?.type !== 'node' || typeof value.server.entry_point !== 'string' || !/\.(?:cjs|mjs|js)$/.test(value.server.entry_point)) throw Error('This host supports your bundled Node MCP servers.');
   const entry = value.server.entry_point;
   if (entry.startsWith('/') || /[\\:\x00]/.test(entry) || entry.split('/').some(p => !p || p === '.' || p === '..')) throw Error('The server entry must be a relative path inside the plugin.');
@@ -45,6 +55,7 @@ function readBundle(bytes) {
 }
 
 export class PluginManager {
+  changes = new Mutex();
   constructor({ data, bundled, store, codeMode }) { this.data = path.resolve(data); this.bundled = path.resolve(bundled); this.store = store; this.codeMode = codeMode; this.plugins = new Map(); }
   codeModeDefinition(manifest) {
     if (!Object.hasOwn(manifest._meta ?? {}, 'io.pannrum')) return null;
@@ -62,15 +73,33 @@ export class PluginManager {
   }
   inspect(bytes) {
     const { manifest } = readBundle(bytes);
-    const choices = pluginDefinitions(manifest).map(definition => ({ id: definition.id, name: definition.displayName,
-      description: definition.description, codeModeRequired: Boolean(definition.codeModeRequired), installed: this.plugins.has(definition.id) }));
-    return { name: manifest.display_name ?? manifest.name, ...this.codeModeStatus(manifest), ...(choices.length && { choices }) };
+    const installed = [...this.plugins.values()].find(plugin => plugin.manifest.name === manifest.name);
+    if (installed?.bundled) throw Error('This plugin is updated with Pannrum.');
+    const choices = pluginDefinitions(manifest).map(definition => {
+      const current = this.plugins.get(definition.id);
+      return { id: definition.id, name: definition.displayName, description: definition.description,
+        codeModeRequired: Boolean(definition.codeModeRequired), installed: current?.manifest.name === manifest.name,
+        unavailable: Boolean(current && current.manifest.name !== manifest.name) };
+    });
+    if (choices.length ? choices.every(choice => choice.unavailable) : this.plugins.has(manifest.name) && !installed)
+      throw Error('Another bundle already uses this plugin name.');
+    return { name: manifest.display_name ?? manifest.name, version: manifest.version, ...this.codeModeStatus(manifest),
+      ...(installed && { replacement: { id: installed.installationId, version: installed.manifest.version } }),
+      ...(choices.length && { choices }) };
   }
   async discover() {
     const disabled = await this.store.get('host/disabledPlugins') ?? [];
-    for (const root of [this.bundled, path.join(this.data, 'host', 'plugins')]) {
+    const imported = path.join(this.data, 'host', 'plugins');
+    for (const entry of await fs.readdir(imported).catch(error => { if (error.code === 'ENOENT') return []; throw error; })) {
+      const name = entry.slice(backupPrefix.length);
+      if (!entry.startsWith(backupPrefix) || !packageName.test(name)) continue;
+      const backup = path.join(imported, entry), target = path.join(imported, name);
+      if (await exists(target)) await fs.rm(backup, { recursive: true, force: true }).catch(() => {});
+      else await fs.rename(backup, target);
+    }
+    for (const root of [this.bundled, imported]) {
       for (const name of await fs.readdir(root).catch(e => { if (e.code === 'ENOENT') return []; throw e; })) {
-        if (!/^[a-z][a-z0-9-]{1,60}$/.test(name)) continue;
+        if (!packageName.test(name)) continue;
         const folder = path.join(root, name), manifest = validateManifest(JSON.parse(await fs.readFile(path.join(folder, 'manifest.json'), 'utf8')));
         if (manifest.name !== name) throw Error('Plugin folder and manifest name differ.');
         const saved = await fs.readFile(path.join(folder, selectionsFile), 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error; });
@@ -80,7 +109,7 @@ export class PluginManager {
   }
   register(folder, manifest, skills, disabled, bundled, selected) {
     const definitions = pluginDefinitions(manifest);
-    const bundle = { folder, manifest, skills, status: 'stopped', bundled };
+    const bundle = { folder, manifest, skills, status: 'stopped', bundled, installationId: randomUUID() };
     if (!definitions.length) {
       this.plugins.set(manifest.name, { ...bundle, enabled: !disabled.includes(manifest.name) });
       return;
@@ -113,6 +142,7 @@ export class PluginManager {
     return plugin;
   }
   async connectBundle(plugin, id) {
+    if (plugin.replacing) throw Error('Wait for the plugin replacement to finish.');
     const definition = this.codeModeDefinition(plugin.manifest);
     if (plugin.client) return plugin;
     if (plugin.connecting) return plugin.connecting;
@@ -199,7 +229,8 @@ export class PluginManager {
     }
     return { tools, mapping };
   }
-  async setEnabled(id, enabled) {
+  setEnabled(id, enabled) { return this.changes.run(() => this.changeEnabled(id, enabled)); }
+  async changeEnabled(id, enabled) {
     const plugin = this.plugins.get(id); if (!plugin) throw Error('Unknown plugin.');
     plugin.enabled = enabled;
     const connection = plugin.bundle ?? plugin;
@@ -208,16 +239,25 @@ export class PluginManager {
     }
     await this.store.put('host/disabledPlugins', [...this.plugins].filter(([, p]) => !p.enabled).map(([id]) => id));
   }
-  async install(bytes, selection) {
+  install(bytes, selection, replacementId) { return this.changes.run(() => this.installBundle(bytes, selection, replacementId)); }
+  async installBundle(bytes, selection, replacementId) {
     const { zip, manifest } = readBundle(bytes);
     const definitions = pluginDefinitions(manifest);
     const selected = selection ?? definitions.map(item => item.id);
+    const old = [...this.plugins].filter(([, plugin]) => plugin.manifest.name === manifest.name);
+    const existing = old[0]?.[1];
+    if (existing?.bundled) throw Error('This plugin is updated with Pannrum.');
+    const replacing = existing && existing.installationId === replacementId;
+    if (replacementId !== undefined && !replacing) throw Error('The installed bundle changed. Choose the file again to review the replacement.');
     if (definitions.length && (!Array.isArray(selected) || !selected.length || new Set(selected).size !== selected.length ||
-        selected.some(id => !definitions.some(definition => definition.id === id) || this.plugins.has(id)))) throw Error('Choose available plugins from the bundle.');
-    if (!definitions.length && this.plugins.has(manifest.name)) throw Error('Remove the existing plugin before installing another version.');
-    if (this.plugins.get(manifest.name)?.bundled) throw Error('The bundled plugin is updated with the application. Use a different name for your other plugins.');
+        selected.some(id => !definitions.some(definition => definition.id === id)))) throw Error('Choose available plugins from the bundle.');
+    const ids = definitions.length ? selected : [manifest.name];
+    if (ids.some(id => this.plugins.has(id) && this.plugins.get(id).manifest.name !== manifest.name)) throw Error('Another bundle already uses a selected plugin name.');
+    const adding = existing?.bundle && definitions.length && existing.manifest.version === manifest.version && ids.every(id => !this.plugins.has(id));
+    if (existing && !replacing && !adding) throw Error('Confirm the replacement before changing the installed bundle.');
     const root = path.join(this.data, 'host', 'plugins'); await fs.mkdir(root, { recursive: true });
-    const temporary = path.join(root, 'install-' + randomUUID()); await fs.mkdir(temporary);
+    const temporary = await fs.mkdtemp(path.join(root, '.install-'));
+    const target = path.join(root, manifest.name);
     try {
       const filenames = new Set();
       for (const entry of zip.entries) {
@@ -228,25 +268,39 @@ export class PluginManager {
         const target = path.resolve(temporary, entry.name); if (!target.startsWith(temporary + path.sep)) throw Error('Plugin paths must stay inside its folder.');
         await fs.mkdir(path.dirname(target), { recursive: true }); await fs.writeFile(target, zip.read(entry.name));
       }
-      await fs.access(path.join(temporary, manifest.server.entry_point)); await skillsIn(temporary);
-      const target = path.join(root, manifest.name);
-      const old = [...this.plugins].filter(([, plugin]) => plugin.folder === target);
-      if (old.length) {
-        if (!definitions.length || old.some(([, plugin]) => !plugin.bundle || plugin.manifest.version !== manifest.version)) {
-          throw Error('Remove the existing version of the bundle before updating it.');
-        }
-        const installed = old[0][1].bundle;
+      await fs.access(path.join(temporary, manifest.server.entry_point));
+      const skills = (await skillsIn(temporary)).map(skill => ({ ...skill, directory: path.join(target, path.relative(temporary, skill.directory)) }));
+      if (adding && !replacing) {
+        const installed = existing.bundle;
         const additions = pluginDefinitions(installed.manifest).filter(definition => selected.includes(definition.id));
         if (additions.length !== selected.length) throw Error('The selected plugins are missing from the installed bundle.');
         await this.writeSelection(target, [...old.map(([id]) => id), ...selected]);
         for (const definition of additions) this.plugins.set(definition.id, { ...installed, bundle: installed, definition, enabled: true });
-        return selected;
+        return { ids: selected };
       }
-      if (await fs.access(target).then(() => true, () => false)) throw Error('Remove the existing plugin before installing another version.');
       if (definitions.length) await this.writeSelection(temporary, selected);
-      await fs.rename(temporary, target);
-      this.register(target, manifest, await skillsIn(target), [], false, selected);
-      return definitions.length ? selected : manifest.name;
+      if (replacing) {
+        const backup = path.join(root, backupPrefix + manifest.name);
+        if (!await exists(target)) throw Error('The plugin folder is unavailable. Restart Pannrum to recover the installation.');
+        await fs.rm(backup, { recursive: true, force: true });
+        const connection = existing.bundle ?? existing;
+        connection.replacing = true;
+        try {
+          await connection.connecting?.catch(() => {});
+          await connection.client?.close();
+          await fs.rename(target, backup);
+          try { await fs.rename(temporary, target); }
+          catch (error) { await fs.rename(backup, target); throw error; }
+          for (const [id] of old) this.plugins.delete(id);
+          this.register(target, manifest, skills, old.filter(([, plugin]) => !plugin.enabled).map(([id]) => id), false, selected);
+          await fs.rm(backup, { recursive: true, force: true }).catch(() => {});
+        } finally { connection.replacing = false; }
+      } else {
+        if (await exists(target)) throw Error('The plugin folder already exists. Restart Pannrum and try again.');
+        await fs.rename(temporary, target);
+        this.register(target, manifest, skills, [], false, selected);
+      }
+      return { ...(definitions.length ? { ids: selected } : { id: manifest.name }), ...(replacing && { replaced: old.map(([id]) => id) }) };
     } finally { await fs.rm(temporary, { recursive: true, force: true }); }
   }
   async writeSelection(folder, selection) {
@@ -254,7 +308,8 @@ export class PluginManager {
     try { await fs.writeFile(temporary, JSON.stringify(selection), { flag: 'wx' }); await fs.rename(temporary, target); }
     finally { await fs.rm(temporary, { force: true }); }
   }
-  async remove(id) {
+  remove(id) { return this.changes.run(() => this.removePlugin(id)); }
+  async removePlugin(id) {
     const plugin = this.plugins.get(id); if (!plugin || plugin.bundled) throw Error('Only imported plugins can be removed.');
     const root = path.resolve(this.data, 'host', 'plugins'), target = path.resolve(plugin.folder);
     if (target !== path.join(root, plugin.manifest.name)) throw Error('Invalid plugin folder.');

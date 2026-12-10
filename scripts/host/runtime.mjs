@@ -121,13 +121,14 @@ const server = http.createServer(async (req, res) => {
     } else if (url.pathname === '/api/host/mode' && req.method === 'POST') {
       const { mode } = await readJson(request); if (!['live', 'auto', 'replay'].includes(mode)) throw Error('Invalid AI mode.'); await store.put('host/mode', mode); response = json({ mode });
     } else if (['/api/host/plugins/inspect', '/api/host/plugins/install'].includes(url.pathname) && req.method === 'POST') {
-      const { bytes, selected } = await readJson(request, 34000000);
+      const { bytes, selected, replacementId } = await readJson(request, 34000000);
       if (typeof bytes !== 'string') throw Error('Choose a .mcpb file.');
       const bundle = Buffer.from(bytes, 'base64');
       if (url.pathname.endsWith('/inspect')) response = json(plugins.inspect(bundle));
       else {
-        const installed = await plugins.install(bundle, selected);
-        response = json(Array.isArray(installed) ? { ids: installed } : { id: installed });
+        const installed = await plugins.install(bundle, selected, replacementId);
+        for (const id of installed.replaced ?? []) delete context[id];
+        response = json(installed);
       }
     } else if (url.pathname === '/api/host/plugins/change' && req.method === 'POST') {
       const { id, enabled, remove } = await readJson(request); if (remove) await plugins.remove(id); else await plugins.setEnabled(id, Boolean(enabled)); delete context[id]; response = json({ plugins: plugins.list() });

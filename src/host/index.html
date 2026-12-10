@@ -79,6 +79,15 @@
 </dialog>
 <dialog id="plugins"><h2>Your local plugins</h2><p>Install your own Node MCP bundles with skills. Their server code runs locally.</p><label class="upload">Install .mcpb<input id="plugin-file" type="file" accept=".mcpb,.zip"></label><p id="plugin-install-error" class="settings-error" role="alert" hidden></p><div id="plugin-settings"></div><div class="actions"><button id="close-plugins">Done</button></div></dialog>
 <dialog id="bundle-plugins" aria-labelledby="bundle-plugin-title"><form method="dialog"><h2 id="bundle-plugin-title"></h2><div id="bundle-plugin-choices"></div><div class="actions"><button value="cancel">Cancel</button><button id="install-bundle-plugins" value="install">Install selected</button></div></form></dialog>
+<dialog id="replace-plugin" aria-labelledby="replace-plugin-heading">
+  <h2 id="replace-plugin-heading"></h2>
+  <dl class="plugin-versions">
+    <dt>Installed version</dt><dd id="installed-plugin-version"></dd>
+    <dt>New version</dt><dd id="new-plugin-version"></dd>
+  </dl>
+  <p id="replace-plugin-requirement" class="plugin-requirement" hidden>Requires Windows Code Mode.</p>
+  <form method="dialog" class="actions"><button value="cancel" autofocus>Cancel</button><button value="replace">Replace</button></form>
+</dialog>
 <dialog id="code-mode-warning" aria-labelledby="code-mode-heading" aria-describedby="code-mode-description">
   <h2 id="code-mode-heading">Code Mode required</h2>
   <p id="code-mode-description"></p>
