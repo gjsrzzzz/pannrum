@@ -544,6 +544,24 @@ function Workshop() {
       }
     });
   }
+  async function openWorkspaceFile({ path, data }) {
+    const name = path.split('/').at(-1);
+    if (!/\.canvaswork$/i.test(name) || pending.current) throw Error('Choose a Canvas Workshop project when the editor is ready.');
+    const file = new File([Uint8Array.fromBase64(data)], name);
+    replace(await readProject(file), name.replace(/\.canvaswork$/i, ''));
+    setStatus('Opened ' + name + '.');
+  }
+  async function requestProjectOpen() {
+    if (!app.getHostCapabilities()?.experimental?.['io.pannrum.workspaceFiles']) { openInput.current.click(); return; }
+    try {
+      const result = await app.callServerTool({ name: 'pannrum_pick_workspace_file', arguments: {} });
+      if (result.isError) throw Error(result.content?.[0]?.text ?? 'Could not browse the workspace.');
+      if (!result.structuredContent) return;
+      await openWorkspaceFile(result.structuredContent);
+      const { path, revision } = result.structuredContent;
+      await app.callServerTool({ name: 'pannrum_workspace_file_opened', arguments: { path, revision } });
+    } catch (error) { setError(error.message); }
+  }
   async function deliver(blob, name) {
     if (connected && app.getHostCapabilities()?.downloadFile) {
       const resource = { uri: 'file:///' + encodeURIComponent(name), mimeType: blob.type,
@@ -566,7 +584,7 @@ function Workshop() {
     if (!basename || /[<>:"/\\|?*\u0000-\u001f]/.test(basename)) throw Error('Enter a valid file name.');
     if (!await deliver(projectBlob(project), basename + '.canvaswork')) return false;
     updateActive(item => ({ ...item, name: basename, saved: project }));
-    setStatus('Prepared ' + basename + '.canvaswork for download.');
+    setStatus(app.getHostCapabilities()?.experimental?.['io.pannrum.workspaceFiles'] ? 'Saved to workspace.' : 'Prepared ' + basename + '.canvaswork for download.');
     return true;
   }
   function applyDialog(values) {
@@ -1054,8 +1072,12 @@ function Workshop() {
       try { runPictureTool('create_picture', draft.args, { create: createFromChat }); }
       catch (error) { setError(error.message); }
     };
-    app.oncalltool = ({ name, arguments: args = {} }) => {
+    app.oncalltool = async ({ name, arguments: args = {} }) => {
       try {
+        if (name === 'pannrum_open_workspace_file' && app.getHostCapabilities()?.experimental?.['io.pannrum.workspaceFiles']) {
+          await openWorkspaceFile(args);
+          return { content: [] };
+        }
         if (app.getHostVersion()?.name === 'Pannrum' && name === 'pannrum_save_workspace') {
           return { content: [], structuredContent: {
             activeIndex: documents.findIndex(document => document.id === active.id),
@@ -1279,7 +1301,7 @@ function Workshop() {
     }
     const key = event.key.toLowerCase();
     const actions = { z: () => travel(event.shiftKey ? 'after' : 'before'), y: () => travel('after'),
-      n: () => beginDialog('New canvas'), o: () => openInput.current.click(), s: () => beginDialog('Save project'),
+      n: () => beginDialog('New canvas'), o: requestProjectOpen, s: () => beginDialog('Save project'),
       a: () => selectIndices(layers.map((_, index) => index)), c: () => copy(), x: () => copy(true), v: () => paste(),
       d: duplicate, g: () => groupSelection(event.shiftKey), arrowup: () => reorder(1), arrowdown: () => reorder(-1),
       '0': () => setZoom(1), '+': () => stepZoom(10), '=': () => stepZoom(10), '-': () => stepZoom(-10) };
@@ -1410,7 +1432,7 @@ function Workshop() {
     ] }
   ];
   const ribbon = Object.fromEntries(ribbonGroups.map(group => [group.id, group.actions]));
-  const openFile = command('Open file', 'open', () => openInput.current.click());
+  const openFile = command('Open file', 'open', requestProjectOpen);
   const save = command('Save project', 'save', () => filename === 'untitled' ? beginDialog('Save project') : run(() => saveProject(filename)));
   const exportImageCommand = dialogCommand('Export image', 'output');
   const visual = (label, mode) => command(label, 'gallery', () => showCatalog(mode, label), mode === 'insert' ? layerLimit : '');

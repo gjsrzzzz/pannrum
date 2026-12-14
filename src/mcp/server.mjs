@@ -37,6 +37,7 @@ export function createServer({ allowPictureCreation = false, additionalApps = []
     readResource: () => ({ contents: [{
       uri, mimeType, text: __CARD_HTML__,
       _meta: { ui: { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } },
+        'io.pannrum.workspaceFiles': 'canvaswork',
         'openai/widgetDescription': description,
         'openai/widgetCSP': { connect_domains: [], resource_domains: [] } }
     }] })

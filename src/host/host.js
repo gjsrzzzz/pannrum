@@ -7,6 +7,7 @@ const api = async (url, body) => { const response = await fetch(url, body === un
 const guarded = (fn, errorId = 'error') => async (...args) => { try { $(errorId).textContent = ''; return await fn(...args); } catch (error) { $(errorId).textContent = error.message; } };
 let state, chatId, currentWorkspace, sendingWorkspace, running = false, deleting = false, historyRequest = 0;
 let trashRenderTimer;
+let fileWorkspaces, workspaceUi;
 const workshopId = 'canvas-workshop';
 const workspaces = new Map();
 const messageInput = $('message'), pluginPicker = $('plugin-picker');
@@ -137,7 +138,7 @@ async function rememberWorkspace(workspace) {
   const save = async () => {
     const { id, active, apps, skills } = workspace;
     const savedApps = [...apps].map(([plugin, app]) => [plugin, app.brokerState
-      ? { tool: app.tool, resourceUri: app.resourceUri }
+      ? { tool: app.tool, resourceUri: app.resourceUri, fileScope: app.fileScope }
       : app]);
     try { await api(workspaceUrl(id), { active, apps: savedApps, skills: [...skills] }); }
     catch {
@@ -300,6 +301,81 @@ async function refresh() {
   }
   renderHistory();
 }
+
+async function configureFileWorkspaces() {
+  try {
+    fileWorkspaces = await api('/api/host/file-workspaces');
+    workspaceUi = await import('./workspace-ui.js');
+    $('file-workspaces-button').hidden = false;
+    renderFileWorkspaces();
+  } catch { fileWorkspaces = undefined; }
+}
+
+function renderFileWorkspaces() {
+  const picker = $('file-workspace-select');
+  picker.replaceChildren(...fileWorkspaces.entries.map(entry => new Option(entry.name, entry.id)));
+  picker.value = fileWorkspaces.active;
+  $('file-workspaces-button').textContent = picker.selectedOptions[0].textContent;
+}
+
+$('file-workspaces-button').onclick = () => $('file-workspaces').showModal();
+$('file-workspace-done').onclick = () => $('file-workspaces').close();
+for (const action of ['register', 'create']) $('file-workspace-' + action).onclick = guarded(async () => {
+  fileWorkspaces = await api('/api/host/file-workspaces', { action, folder: $('file-workspace-folder').value.trim() });
+  renderFileWorkspaces();
+}, 'file-workspace-error');
+$('file-workspace-select').onchange = guarded(async event => {
+  const id = event.target.value;
+  if (id === fileWorkspaces.active) return;
+  event.target.value = fileWorkspaces.active;
+  if (running || currentWorkspace?.view?.restorePending) throw Error('Wait for the current operation to finish.');
+  if ([...workspaces.values()].some(workspace => workspace.view?.workspaceBound) &&
+      !window.confirm('Close the workspace editor and switch? Cancel to save any changes first.')) return;
+  for (const workspace of workspaces.values()) {
+    workspace.request++;
+    workspace.opening = undefined;
+    if (!workspace.view?.workspaceBound) continue;
+    workspace.active = null;
+    await retireView(workspace);
+  }
+  fileWorkspaces = await api('/api/host/file-workspaces', { action: 'select', id });
+  renderFileWorkspaces();
+  syncWorkspace();
+}, 'file-workspace-error');
+
+function fileOperation(view, operation, args) {
+  if (!view.fileScope || view.fileScope !== fileWorkspaces?.active || currentWorkspace?.view !== view) {
+    throw Error('The editor’s workspace has closed.');
+  }
+  const { path, data, revision } = args ?? {};
+  return api('/api/host/workspace-files', { workspaceId: view.fileScope, operation, path, data, revision });
+}
+
+async function saveWorkspaceFile(view, name, data) {
+  const opened = view.openedFile;
+  const folder = opened?.path.split('/').slice(0, -1).join('/') ?? '';
+  const selected = await workspaceUi.pickWorkspaceFile({ filename: name, start: folder,
+    list: path => fileOperation(view, 'list', { path }) });
+  if (!selected) throw Error('Save cancelled.');
+  const revision = selected.exists ? (selected.path === opened?.path ? opened.revision :
+    (await fileOperation(view, 'read', { path: selected.path })).revision) : null;
+  view.openedFile = { path: selected.path, ...await fileOperation(view, 'write', { path: selected.path, data, revision }) };
+}
+
+async function openWorkspacePath(workspace, path) {
+  const format = workspaceUi.editorFormat(path);
+  const known = { canvaswork: [workshopId], docx: ['docx-editor', 'pannrum-docx', 'docx'], xlsx: ['xlsx-editor'], pdf: ['pdf-viewer'] };
+  const id = known[format].find(id => state.plugins.some(plugin => plugin.id === id && plugin.enabled));
+  if (!id) throw Error(`Install and enable the ${format.toUpperCase()} app first.`);
+  const view = await openPlugin(workspace, id);
+  if (!view?.fileScope) throw Error('This editor does not support workspace files.');
+  const file = await fileOperation(view, 'read', { path });
+  const result = await (await readyBridge(workspace, view)).callTool({ name: 'pannrum_open_workspace_file', arguments: file });
+  if (result.isError) throw Error(result.content?.[0]?.text ?? 'The editor could not open the file.');
+  view.openedFile = { path, revision: file.revision };
+}
+
+const workspaceConfiguration = configureFileWorkspaces();
 function renderHistory() {
   $('history').replaceChildren();
   for (const chat of state.chats) {
@@ -421,6 +497,7 @@ async function closeApp() {
   if (workspace === currentWorkspace) syncWorkspace();
 }
 async function openPlugin(workspace, id, resultEvent, appTool) {
+  await workspaceConfiguration;
   const current = workspace.view;
   const requestedUri = resultEvent?.resourceUri ?? appTool?.resourceUri;
   if (current?.id === id && (!requestedUri || current.record.resourceUri === requestedUri)) {
@@ -453,9 +530,13 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
   if (request !== workspace.request) return;
 
   // The broker flag is kept in memory. A saved workspace can supply the opener only.
-  const cached = brokerState && !saved?.brokerState ? undefined : saved;
+  const fileFormat = resource._meta?.['io.pannrum.workspaceFiles'];
+  const fileScope = workspaceUi && ['canvaswork', 'docx', 'xlsx', 'pdf'].includes(fileFormat) ? fileWorkspaces.active : undefined;
+  const workspaceBound = fileScope ?? (resource._meta?.['io.pannrum.workspaceContext'] ? fileWorkspaces?.active : undefined);
+  const staleFileScope = workspaceBound && saved && (saved.fileScope ?? 'default') !== workspaceBound;
+  const cached = (brokerState && !saved?.brokerState) || staleFileScope ? undefined : saved;
   const record = {
-    ...cached, tool: opened.tool, resourceUri: resource.uri, brokerState,
+    ...cached, tool: opened.tool, resourceUri: resource.uri, brokerState, fileScope: workspaceBound,
     args: resultEvent?.arguments ?? cached?.args ?? opened.arguments ?? {},
     result: resultEvent?.result ?? cached?.result ?? opened.result
   };
@@ -480,18 +561,31 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
   const size = () => ({ width: iframe.clientWidth, height: iframe.clientHeight });
   const bridge = new AppBridge(null, { name: 'Pannrum', version: '0.1.0' }, {
     serverTools: {}, updateModelContext: {}, message: { text: {} }, openLinks: {}, logging: {},
-    ...(id !== workshopId && { downloadFile: {} }),
-    experimental: { 'pannrum/close-plugin': {} }
+    ...((id !== workshopId || fileScope) && { downloadFile: {} }),
+    experimental: { 'pannrum/close-plugin': {}, ...(fileScope && { 'io.pannrum.workspaceFiles': {} }) }
   }, { hostContext: { displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'], containerDimensions: size(), theme: 'light', locale: navigator.language } });
   let initialized;
   const ready = new Promise(resolve => { initialized = resolve; });
-  const view = { id, record, iframe, bridge, ready, supportsWorkspace,
+  const view = { id, record, iframe, bridge, ready, supportsWorkspace, fileScope, workspaceBound,
     initialized: false, initializing: true, restorePending: supportsWorkspace && Boolean(record.snapshot) };
   workspace.opening = undefined;
   workspace.view = view;
   if (workspace === currentWorkspace) syncWorkspace();
 
   bridge.oncalltool = async params => {
+    const fileTool = /^pannrum_workspace_(list|read|write|append)$/.exec(params.name)?.[1];
+    if (fileTool && fileScope) return { content: [], structuredContent: await fileOperation(view, fileTool, params.arguments) };
+    if (params.name === 'pannrum_pick_workspace_file' && fileScope) {
+      const selection = await workspaceUi.pickWorkspaceFile({ list: path => fileOperation(view, 'list', { path }),
+        accepts: name => workspaceUi.editorFormat(name) === fileFormat });
+      const file = selection && await fileOperation(view, 'read', selection);
+      return { content: [], ...(file && { structuredContent: file }) };
+    }
+    if (params.name === 'pannrum_workspace_file_opened' && fileScope) {
+      const { path, revision } = params.arguments ?? {};
+      if (workspace.view === view && typeof path === 'string' && typeof revision === 'string') view.openedFile = { path, revision };
+      return { content: [] };
+    }
     if (params.name !== 'pannrum_close_plugin')
       return api('/api/host/tool', { id, name: params.name, arguments: params.arguments ?? {}, chatId: workspace.id });
     const isCurrent = () => workspace === currentWorkspace && workspace.view === view;
@@ -519,8 +613,8 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
     }
     return {};
   };
-  if (id !== workshopId) bridge.ondownloadfile = async ({ contents }) => {
-    if (workspace !== currentWorkspace || workspace.view !== view || !navigator.userActivation.isActive)
+  if (id !== workshopId || fileScope) bridge.ondownloadfile = async ({ contents }) => {
+    if (workspace !== currentWorkspace || workspace.view !== view || (!fileScope && !navigator.userActivation.isActive))
       throw Error('Use the download button in the active plugin.');
     const [item] = contents;
     const resource = item?.resource;
@@ -530,6 +624,7 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
       throw Error('The plugin must provide a single embedded file below 24 MB.');
     const name = decodeURIComponent(filename).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim();
     if (!name || name === '.' || name === '..') throw Error('The plugin provided an invalid filename.');
+    if (fileScope) { await saveWorkspaceFile(view, name, resource.blob); return {}; }
     const bytes = Uint8Array.fromBase64(resource.blob);
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
     const link = document.createElement('a');
@@ -640,6 +735,15 @@ async function send() {
   const tick = () => { $('query').textContent = sendingChat !== chatId ? 'Finishing a reply in another chat…' : `${stage} · ${((performance.now() - started) / 1000).toFixed(1)}s${tokens.estimatedInputTokens ? ` · Estimated input ${tokens.estimatedInputTokens.toLocaleString()} / output ${tokens.estimatedOutputTokens.toLocaleString()} tokens` : ''}`; };
   tick(); const timer = setInterval(tick, 250);
   try {
+    await workspaceConfiguration;
+    const path = workspaceUi?.workspaceOpenCommand(message);
+    if (path) {
+      await openWorkspacePath(workspace, path);
+      const { reply } = await api('/api/host/history/local-open', { id: sendingChat, message, workspacePath: path });
+      workspace.persisted = true;
+      answer.content.textContent = reply;
+      return;
+    }
     const defaultPlugin = [workspace.active, workshopId].find(id => state.plugins.some(plugin => plugin.id === id && plugin.enabled));
     const enabled = defaultPlugin ? [defaultPlugin] : [];
     const mentioned = findPluginCommand(message, () => state.plugins)?.plugin;

@@ -53,7 +53,14 @@ const codeMode = await fs.access(controller).then(() => ({
   ...createRequire(path.resolve(process.argv[1]))(controller), directory: codeModeDirectory,
   broker: existsSync(broker) ? broker : undefined,
 }), () => null);
-const plugins = new PluginManager({ data, bundled, store, codeMode }); await plugins.discover();
+const workspaceBundle = path.join(codeModeDirectory, 'workspace.cjs');
+const localWorkspaces = existsSync(workspaceBundle) ? createRequire(path.resolve(process.argv[1]))(workspaceBundle) : undefined;
+const fileWorkspaces = localWorkspaces?.createLocalWorkspaceCatalog({
+  load: () => store.get('host/fileWorkspaces'), save: value => store.put('host/fileWorkspaces', value),
+});
+const plugins = new PluginManager({ data, bundled, store, codeMode, workspaceProvider: fileWorkspaces && workspaceBundle,
+  activeWorkspace: fileWorkspaces && (() => fileWorkspaces.active()) });
+await plugins.discover();
 const context = Object.create(null), busy = new Set(), appCalls = new Map();
 const azure = new AzureFoundry();
 const configuredKey = await readOpenAIKey().catch(error => {
@@ -94,7 +101,20 @@ const server = http.createServer(async (req, res) => {
     const request = new Request(url, init); checkOrigin(request);
     let response;
     if (url.pathname === '/api/host/state') response = json({ plugins: plugins.list(), profiles: (await profiles()).map(publicProfile), environmentCredential: Boolean(openaiProfile), configCredential: Boolean(configuredKey), chats: await store.get('host/chats') ?? [], trash: (await trash.entries()).filter(chat => chat.expiresAt > Date.now()), mode: await store.get('host/mode') ?? 'auto', panelSizes: await store.get('host/panelSizes') });
-    else if (url.pathname === '/api/host/layout' && req.method === 'POST') {
+    else if (url.pathname === '/api/host/file-workspaces' && fileWorkspaces) {
+      if (req.method === 'GET') response = json(await fileWorkspaces.list());
+      else {
+        const { action, id, folder } = await readJson(request, 10000);
+        if (action === 'select') response = json(await fileWorkspaces.select(id));
+        else if (action === 'register' || action === 'create') response = json(await fileWorkspaces.add(folder, action === 'create'));
+        else throw Error('Choose a workspace action.');
+      }
+    } else if (url.pathname === '/api/host/workspace-files' && req.method === 'POST' && fileWorkspaces) {
+      const { workspaceId, operation, ...args } = await readJson(request, 46_000_000);
+      try { response = json(await fileWorkspaces.use(workspaceId,
+        ({ files }) => localWorkspaces.callWorkspaceFiles(files, operation, args))); }
+      catch (error) { throw Error(localWorkspaces.fileErrorMessage(error)); }
+    } else if (url.pathname === '/api/host/layout' && req.method === 'POST') {
       const { sidebar, chat } = await readJson(request, 1000);
       if ((sidebar !== undefined && (!Number.isFinite(sidebar) || sidebar < 0 || sidebar > 10000)) ||
           (chat !== undefined && (!Number.isFinite(chat) || chat < 0 || chat > 1)))
@@ -155,6 +175,21 @@ const server = http.createServer(async (req, res) => {
       response = json(await plugins.call(id, name, args, { chatId, signal: aborted.signal }));
     } else if (url.pathname === '/api/host/context' && req.method === 'POST') {
       const { id, value } = await readJson(request, 24000); if (!plugins.plugins.get(id)?.enabled) throw Error('Unknown active plugin.'); context[id] = value; response = json({});
+    } else if (url.pathname === '/api/host/history/local-open' && req.method === 'POST') {
+      const { id, message, workspacePath } = await readJson(request, 12000);
+      if (typeof id !== 'string' || !/^[\w-]{8,80}$/.test(id) || typeof message !== 'string' || typeof workspacePath !== 'string') {
+        throw Error('Invalid workspace open command.');
+      }
+      const reply = `Opened ${workspacePath}.`;
+      await store.transaction(async tx => {
+        const existing = await tx.get('host/chat/' + id);
+        const entry = { id, items: [], ...existing, title: existing?.customTitle || existing?.messages.length ? existing.title : message.slice(0, 70),
+          updatedAt: new Date().toISOString(), messages: [...(existing?.messages ?? []), { role: 'user', text: message }, { role: 'assistant', text: reply }] };
+        await tx.put('host/chat/' + id, entry);
+        const index = await tx.get('host/chats') ?? [];
+        await tx.put('host/chats', [{ id, title: entry.title, updatedAt: entry.updatedAt }, ...index.filter(chat => chat.id !== id)]);
+      });
+      response = json({ reply });
     } else if (url.pathname === '/api/host/history/create' && req.method === 'POST') {
       const entry = { id: randomUUID(), title: 'New chat', updatedAt: new Date().toISOString() };
       await store.transaction(async tx => {

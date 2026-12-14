@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import { chromium } from 'playwright-core';
+import { blank } from '../../src/workshop/model.mjs';
+import { harness } from './harness.mjs';
+
+const bundle = 'src-tauri/resources/codemode/workspace.cjs';
+
+test('desktop file operations target the active workspace and reject stale scopes', async t => {
+  try { await fs.access(bundle); }
+  catch { return t.skip('Build desktop assets to run this workspace integration test.'); }
+  const h = await harness(t);
+  const route = '/api/host/file-workspaces';
+  const { value: original } = await h.call(route);
+  const write = (workspaceId, data, revision) => h.call('/api/host/workspace-files', {
+    workspaceId, operation: 'write', path: 'report.docx', data: Buffer.from(data).toString('base64'), revision,
+  });
+  const { value: first } = await write(original.active, 'first', null);
+  assert.equal(typeof first.revision, 'string');
+  const folder = path.join(h.data, 'another');
+  const { value: configured } = await h.call(route, { action: 'create', folder });
+  const otherId = configured.entries.find(entry => entry.id !== original.active).id;
+  const { response: selected } = await h.call(route, { action: 'select', id: otherId });
+  assert.equal(selected.status, 200);
+  const { response: stale } = await write(original.active, 'second', first.revision);
+  assert.equal(stale.status, 400);
+  const { response: saved } = await write(otherId, 'second', null);
+  assert.equal(saved.status, 200);
+  assert.equal(await fs.readFile(path.join(original.entries[0].root, 'report.docx'), 'utf8'), 'first');
+  assert.equal(await fs.readFile(path.join(folder, 'report.docx'), 'utf8'), 'second');
+});
+
+test('chat opens a workspace project and the editor saves it inside the selected folder', async t => {
+  const edge = process.env.PANNRUM_TEST_BROWSER ?? path.join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe');
+  try { await Promise.all([fs.access(bundle), fs.access(edge)]); }
+  catch { return t.skip('Build desktop assets and install Edge to run this browser test.'); }
+  const h = await harness(t);
+  const { value: settings } = await h.call('/api/host/file-workspaces');
+  const root = settings.entries[0].root;
+  await fs.writeFile(path.join(root, 'Plan.canvaswork'), JSON.stringify(blank(420, 300)));
+  await fs.mkdir(path.join(root, 'Reports'));
+  await fs.writeFile(path.join(root, 'Reports', 'Other.canvaswork'), JSON.stringify(blank(300, 200)));
+
+  const browser = await chromium.launch({ executablePath: edge, headless: true, chromiumSandbox: false });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.on('dialog', dialog => dialog.accept());
+  await page.goto(h.launch.url);
+  await page.getByRole('button', { name: 'pannrum-workspace', exact: true }).waitFor();
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Open Plan.canvaswork');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await page.getByText('Opened Plan.canvaswork.', { exact: true }).first().waitFor();
+
+  const card = page.frameLocator('#app-container iframe');
+  await card.getByRole('region', { name: 'Editing ribbon' }).getByRole('tab', { name: 'File', exact: true }).click();
+  await card.getByRole('button', { name: 'Save project', exact: true }).click();
+  const picker = page.getByRole('dialog', { name: 'Save to workspace' });
+  await picker.getByRole('textbox', { name: 'File name' }).fill('Copy.canvaswork');
+  await picker.getByRole('button', { name: 'Save', exact: true }).click();
+  await picker.waitFor({ state: 'hidden' });
+  await card.getByText('Saved to workspace.', { exact: true }).first().waitFor();
+  const copy = JSON.parse(await fs.readFile(path.join(root, 'Copy.canvaswork'), 'utf8'));
+  assert.equal(copy.Width, 420);
+  await card.getByRole('region', { name: 'Editing ribbon' }).getByRole('tab', { name: 'File', exact: true }).click();
+  await card.getByRole('button', { name: 'Open file', exact: true }).click();
+  const open = page.getByRole('dialog', { name: 'Open workspace file' });
+  await open.getByRole('button', { name: 'Reports/', exact: true }).click();
+  await open.getByRole('button', { name: 'Other.canvaswork', exact: true }).click();
+  await card.getByText('Opened Other.canvaswork.', { exact: true }).first().waitFor();
+});

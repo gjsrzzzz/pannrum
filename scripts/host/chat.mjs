@@ -94,9 +94,17 @@ export class HostChat {
       skillIds = this.plugins.plugins.get(mentioned.id).skills.map(skill => mentioned.id + '/' + skill.name);
     }
     const prompt = command?.prompt ?? message;
+    const openWorkflow = mentioned?.id === 'workflow' ? /^(?:re)?open\s+(?:workflow\s+)?(.+)$/i : /^(?:re)?open\s+workflow\s+(.+)$/i;
+    const namedWorkflow = (!mentioned || mentioned.id === 'workflow') && openWorkflow.exec(prompt.trim())?.[1]
+      .trim().replace(/^(?:"(.*)"|'(.*)'|`(.*)`)$/, (_, double, single, tick) => double ?? single ?? tick);
+    if (namedWorkflow) {
+      const workflow = this.plugins.list().find(plugin => plugin.id === 'workflow');
+      if (!workflow?.enabled) throw Error('Install and enable Workflow to open a saved run.');
+      pluginIds = ['workflow']; skillIds = [];
+    }
     const profile = await this.profiles(profileId);
     const azure = profile?.authHeader === 'azure-cli';
-    const simulated = !profile || (!azure && !profile.credential && (mode !== 'replay' || profile.id === 'simulated'));
+    const simulated = Boolean(namedWorkflow) || !profile || (!azure && !profile.credential && (mode !== 'replay' || profile.id === 'simulated'));
     const { tools, mapping } = simulated ? { tools: [], mapping: {} } : await this.plugins.tools(pluginIds, { appTools: Boolean(callApp) });
     const canvas = callApp && pluginIds.includes('canvas-workshop');
     if (canvas && !simulated) for (const tool of pictureTools) {
@@ -152,9 +160,9 @@ export class HostChat {
     };
     try {
       if (simulated) {
-        const offline = mentioned && await this.plugins.offlineTool?.(mentioned.id);
+        const offline = namedWorkflow ? await this.plugins.workflowOpener() : mentioned && await this.plugins.offlineTool?.(mentioned.id);
         if (offline) {
-          const result = await executeTool(offline, { prompt }, true);
+          const result = await executeTool(offline, namedWorkflow ? { name: namedWorkflow } : { prompt }, true);
           reply = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n') || 'The plugin returned no text.';
         } else {
           reply = await simulatedReply(prompt, canvas ? (name, args) => executeTool({ id: 'canvas-workshop', name, app: true }, args) : undefined);

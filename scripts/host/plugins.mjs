@@ -58,7 +58,10 @@ function readBundle(bytes) {
 
 export class PluginManager {
   changes = new Mutex();
-  constructor({ data, bundled, store, codeMode }) { this.data = path.resolve(data); this.bundled = path.resolve(bundled); this.store = store; this.codeMode = codeMode; this.plugins = new Map(); }
+  constructor({ data, bundled, store, codeMode, workspaceProvider, activeWorkspace }) {
+    this.data = path.resolve(data); this.bundled = path.resolve(bundled); this.store = store; this.codeMode = codeMode; this.plugins = new Map();
+    this.workspaceProvider = workspaceProvider; this.activeWorkspace = activeWorkspace;
+  }
   codeModeDefinition(manifest) {
     if (!Object.hasOwn(manifest._meta ?? {}, 'io.pannrum')) return null;
     if (!this.codeMode?.runnerAvailable(this.codeMode.directory)) throw Error('This plugin requires the bundled Windows Code Mode sandbox.');
@@ -166,6 +169,9 @@ export class PluginManager {
         return expanded;
       };
       for (const [key, value] of Object.entries(config.env ?? {})) env[key] = substitute(value);
+      if (plugin.manifest.name === 'workflow' && brokerProtocol(plugin.manifest) === 1 && this.workspaceProvider) {
+        env.PANNRUM_WORKSPACE_PROVIDER = this.workspaceProvider;
+      }
       const args = config.args?.map(substitute) ?? [path.join(plugin.folder, plugin.manifest.server.entry_point)];
       if (path.resolve(args[0]) !== path.resolve(plugin.folder, plugin.manifest.server.entry_point)) throw Error('The first server argument must be the declared entry point.');
       const client = new Client({ name: 'Local Chat Host', version: '0.1.0' }, { capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } } });
@@ -186,8 +192,10 @@ export class PluginManager {
   async call(id, name, args = {}, { chatId, turnId, signal } = {}) {
     const plugin = await this.connect(id);
     if (!plugin.tools.some(t => t.name === name)) throw Error('Unknown plugin tool.');
-    const meta = { ...(chatId && { 'io.pannrum.chatId': chatId }), ...(turnId && { 'io.pannrum.turnId': turnId }) };
-    return (plugin.bundle ?? plugin).client.callTool({ name, arguments: args, ...((chatId || turnId) && { _meta: meta }) },
+    const workspace = id === 'workflow' && plugin.manifest.name === 'workflow' && await this.activeWorkspace?.();
+    const meta = { ...(chatId && { 'io.pannrum.chatId': chatId }), ...(turnId && { 'io.pannrum.turnId': turnId }),
+      ...(workspace && { 'io.pannrum.workspace': { id: workspace.id, root: workspace.root } }) };
+    return (plugin.bundle ?? plugin).client.callTool({ name, arguments: args, ...(Object.keys(meta).length && { _meta: meta }) },
       undefined, { timeout: 60000, signal });
   }
   async resource(id, uri) {
@@ -200,6 +208,12 @@ export class PluginManager {
     const plugin = await this.connect(id);
     const tool = plugin.tools.find(item => item._meta?.['pannrum/offlinePrompt'] === true);
     if (tool) return { id, name: tool.name, resourceUri: tool._meta.ui?.resourceUri };
+  }
+  async workflowOpener() {
+    const plugin = await this.connect('workflow');
+    const tool = plugin.tools.find(item => item.name === plugin.definition?.openTool && item.inputSchema.properties?.name);
+    if (!tool) throw Error('Update the Workflow bundle to open a saved workflow by name.');
+    return { id: 'workflow', name: tool.name, resourceUri: tool._meta.ui.resourceUri };
   }
   async skillReference(skill, name) {
     if (typeof name !== 'string' || !name || name.includes('\\') || name.split('/').some(p => p === '..' || p === '.') || !/\.(md|txt|json)$/.test(name)) throw Error('Skill references must be relative text files.');
