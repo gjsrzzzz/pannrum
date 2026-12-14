@@ -1,3 +1,6 @@
 [submodule "codemode"]
 	path = codemode
 	url = https://github.com/gjsrzzzz/pannrum-codemode.git
+[submodule "local-codemode"]
+	path = local-codemode
+	url = https://github.com/gjsrzzzz/pannrum-local-codemode.git

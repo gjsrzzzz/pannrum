@@ -9,7 +9,9 @@ const sharedBroker = fileURLToPath(new URL('../../pannrum-codemode/', import.met
 const codeMode = process.env.PANNRUM_CODEMODE_SOURCE ?? await access(path.join(sharedBroker, 'scripts/build.mjs'))
   .then(() => sharedBroker, () => fileURLToPath(new URL('../codemode/', import.meta.url)));
 const output = fileURLToPath(new URL('../src-tauri/resources/codemode/', import.meta.url));
-const localProvider = process.env.PANNRUM_LOCAL_CODEMODE_SOURCE ?? fileURLToPath(new URL('../../pannrum-local-codemode/', import.meta.url));
+const sharedProvider = fileURLToPath(new URL('../../pannrum-local-codemode/', import.meta.url));
+const localProvider = process.env.PANNRUM_LOCAL_CODEMODE_SOURCE ?? await access(path.join(sharedProvider, 'src/desktop.mjs'))
+  .then(() => sharedProvider, () => fileURLToPath(new URL('../local-codemode/', import.meta.url)));
 const result = spawnSync(process.execPath, ['scripts/build.mjs', output], { cwd: codeMode, stdio: 'inherit' });
 if (result.status !== 0)
   throw Error('Initialize the codemode submodule with git submodule update --init and run npm --prefix codemode ci using the same Node.js runtime as the launcher.', { cause: result.error });
