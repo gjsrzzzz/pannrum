@@ -1,0 +1,45 @@
+.rapid-connection-toolbar {
+  position: fixed;
+  z-index: 80;
+  display: flex;
+  flex-wrap: wrap;
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid #718782;
+  border-radius: 9px;
+  background: var(--rapid-tools-background, #1d302f);
+  color: var(--rapid-tools-foreground, #f2fffc);
+  box-shadow: 0 3px 12px #0004;
+}
+.rapid-connection-toolbar[hidden] { display: none; }
+.rapid-connection-toolbar button[hidden], .rapid-connection-toolbar-message:empty { display: none; }
+.rapid-connection-toolbar-message {
+  position: absolute;
+  inset: 100% 0 auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #582f26;
+  color: white;
+  font: 13px system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.rapid-connection-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 42px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: 600 13px system-ui, sans-serif;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.rapid-connection-toolbar button:hover, .rapid-connection-toolbar button:focus-visible { border-color: currentColor; }
+.rapid-connection-toolbar button[aria-pressed="true"] { background: #b6ecdb; color: #143d33; }
+.rapid-connection-toolbar button:disabled { opacity: .5; cursor: default; }
+.rapid-connection-toolbar svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }

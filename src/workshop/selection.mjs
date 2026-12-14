@@ -1,11 +1,14 @@
 import { clamp, inversePoint, maxSide } from './model.mjs';
 import { bounds, localToWorld, rotateLayers, scaleLayers } from './workspace.mjs';
+import {rapidFrame} from './rapid.mjs';
 
 const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
 const edges = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 const axes = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'];
 
 export function selectionFrame(layers, indices) {
+  const rapid=rapidFrame(layers,indices);
+  if(rapid)return rapid;
   const targets = indices.map(index => layers[index]).filter(layer => layer?.Visible);
   if (!targets.length) return null;
   if (indices.length === 1) {
@@ -17,12 +20,15 @@ export function selectionFrame(layers, indices) {
     Angle: 0, Transform: { Shear: 0, FlipX: false, FlipY: false }, multiple: true };
 }
 
-export function selectionHandles(frame, scale) {
+export const transformHandleRadius = pointerType => pointerType === 'touch' ? 22 : pointerType === 'pen' ? 14 : 7;
+
+export function selectionHandles(frame, scale, large = false) {
   const angle = frame.Angle * Math.PI / 180;
   const top = localToWorld(frame, { X: .5, Y: 0 });
-  const rotation = { X: top.X + Math.sin(angle) * 20 / scale, Y: top.Y - Math.cos(angle) * 20 / scale,
+  const rotationOffset = (large ? 38 : 20) / scale;
+  const rotation = { X: top.X + Math.sin(angle) * rotationOffset, Y: top.Y - Math.cos(angle) * rotationOffset,
     type: 'Rotate', cursor: 'rotate' };
-  const handles = (frame.multiple ? corners : [...corners, ...edges]).map(([x, y]) => {
+  const handles = (frame.multiple && !frame.rapid ? corners : [...corners, ...edges]).map(([x, y]) => {
     const direction = angle + Math.atan2(y, x + y * Math.tan(frame.Transform.Shear * Math.PI / 180));
     const axis = (Math.round(direction / (Math.PI / 4)) + 12) % 4;
     return { ...localToWorld(frame, { X: (x + 1) / 2, Y: (y + 1) / 2 }), x, y, type: 'Resize', cursor: axes[axis] };

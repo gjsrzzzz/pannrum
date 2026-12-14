@@ -1,4 +1,5 @@
 import { blank, example, Kind, makeLayer } from './model.mjs';
+import { createRapid, openRapid, writeRapid } from './rapid.mjs';
 
 const graphic = (width, height, content) => `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${content}</svg>`;
 export const stock = {
@@ -28,6 +29,39 @@ const shape = (KindId, Name, X, Y, Width, Height, Color, more = {}) => makeLayer
 const label = (Name, Caption, X, Y, Width, Height, FontSize, Color, Typography = {}) => shape(
   Kind.Text, Name, X, Y, Width, Height, Color, { Caption, FontSize, Typography }
 );
+
+function rapidCoastCard() {
+  const pine = '#153D44', rust = '#AF502F';
+  const doc = { ...blank(640, 420, '#FCF6E6'), Layers: [
+    label('Series', 'S C O T L A N D    /    F I E L D   N O T E S', 34, 32, 420, 24, 13, pine, { Bold: true }),
+    label('Number', 'Nº 07', 514, 29, 92, 28, 19, pine, { Font: 'Georgia', Alignment: 2 }),
+    shape(Kind.Rectangle, 'Header rule', 34, 68, 572, 2, pine),
+    shape(Kind.Rectangle, 'Footer rule', 34, 328, 572, 1, pine),
+    label('Region', 'M O R A Y   F I R T H', 34, 354, 240, 30, 12, rust, { Bold: true }),
+    label('Distance', '8.4 km     /     2½ hours', 350, 350, 256, 40, 19, pine, { Font: 'Georgia', Alignment: 2 }),
+    art('Coast', 34, 119, 264, 156),
+    label('Title', 'Coast path', 322, 110, 284, 66, 50, pine, { Font: 'Georgia' }),
+    label('Caption', 'Follow the headland above the bay, then return along the shore.', 322, 184, 280, 69, 16, pine),
+    art('Compass', 322, 256, 36, 36),
+    label('Route', 'C I R C U L A R   W A L K', 368, 266, 212, 22, 12, rust, { Bold: true })
+  ] };
+  const manualLinks = { horizontal: false, vertical: false };
+  const legend = openRapid(createRapid(doc, [9, 10], manualLinks), [9, 10]);
+  legend.editor.select(['Route']);
+  legend.editor.apply({ kind: 'connect', slot: 'left', value: { to: 'Compass', basis: 10 } });
+  const ids = [6, 7, 8, 9, 10];
+  const card = openRapid(createRapid(writeRapid(legend), ids, manualLinks), ids);
+  const connect = (id, slot, value) => {
+    card.editor.select([id]);
+    card.editor.apply({ kind: 'connect', slot, value });
+  };
+  connect('Title', 'left', { to: 'Coast', basis: 24, locked: true });
+  connect('Caption', 'left', { to: 'Title', edge: 'left', basis: 0 });
+  connect('Caption', 'top', { to: 'Title', basis: 8 });
+  connect('Group', 'left', { to: 'Title', edge: 'left', basis: 0 });
+  connect('Group', 'top', { to: 'Caption', basis: 3 });
+  return writeRapid(card);
+}
 
 export const examples = [
   { id: 'after-the-rain', name: 'After the Rain', category: 'Illustration', create: example },
@@ -62,6 +96,7 @@ export const examples = [
       label('Button label', 'Explore the trails', 81, 253, 231, 38, 24, '#FFF2D8', { Bold: true })
     ]
   }) },
+  { id: 'rapid-coast-card', name: 'Rapid Coast Card', category: 'Rapid layout', create: rapidCoastCard },
   { id: 'coastal-motion-study', name: 'Coastal Motion Study', category: 'Animation', create: () => ({
     ...blank(640, 380, '#F9E8CF'), Layers: [
       art('Coast', 0, 0, 640, 380), { ...art('Compass', 44, 64, 160, 160), Web: { Animation: 'spin' } },

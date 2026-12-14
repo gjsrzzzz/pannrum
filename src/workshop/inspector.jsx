@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { formatLength } from '../../vendor/pannrum-rapid/src/rapid/connection.ts';
 import { FlatButton } from './ribbon.jsx';
 import { Kind, maxSide, parseLayer } from './model.mjs';
 import { ColourField } from './colours.jsx';
@@ -24,16 +25,18 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
   const [error, setError] = useState('');
   if (!layer) return <p className="panel-empty">Select a layer to edit its properties.</p>;
   const field = (label, key, opts = {}) => {
-    const { group, scale = 1, numeric, colour, ...props } = opts;
+    const { group, scale = 1, numeric, length, colour, ...props } = opts;
     const original = group ? layer[group][key] : layer[key];
     const id = group ? group + '.' + key : key;
-    const value = Object.hasOwn(draft, id) ? draft[id] : numeric ? display(original, scale) : original;
+    const formatted = length ? formatLength(original) : numeric ? display(original, scale) : original;
+    const value = draft[id] ?? formatted;
     const onChange = v => setDraft(previous => ({ ...previous, [id]: v }));
     if (colour) return <ColourField label={label} value={value} onChange={onChange} {...props} />;
     return <Property label={label} value={value} onChange={onChange}
       {...(numeric ? { type: 'number', step: 'any' } : {})} {...props} />;
   };
   const number = (label, key, min, max, group, scale) => field(label, key, { min, max, group, scale, numeric: true });
+  const length = (label, key, min, max, group) => field(label, key, { min, max, group, numeric: true, length: true });
   const toggle = (label, key, group) => field(label, key, { group, type: 'checkbox' });
   const color = (label, key, group, options) => field(label, key, { group, colour: true, ...options });
   const choice = (label, key, group, values) => {
@@ -67,10 +70,10 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
     onKeyDown={event => submitOnEnter(event, submit)}>
     {field('Name', 'Name', { maxLength: 150 })}
     <div className="field-grid" data-section="opacity">
-      {number('Left', 'X', -32768, 32768)}
-      {number('Top', 'Y', -32768, 32768)}
-      {number('Width', 'Width', 1, maxSide)}
-      {number('Height', 'Height', 1, maxSide)}
+      {length('Left', 'X', -32768, 32768)}
+      {length('Top', 'Y', -32768, 32768)}
+      {length('Width', 'Width', 1, maxSide)}
+      {length('Height', 'Height', 1, maxSide)}
       {number('Angle (°)', 'Angle', -360, 360)}
       {number('Opacity (%)', 'Opacity', 0, 100, undefined, 100)}
     </div>
@@ -82,7 +85,7 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
     </details>
     {!image && color('Colour', 'Color')}
     {stroke && <details data-section="brush"><summary>Path and brush</summary>
-      {number('Brush width', 'BrushWidth', 1, 200)}
+      {length('Brush width', 'BrushWidth', 1, 200)}
       {choice('Brush style', 'Style', 'Brush', ['plain','chalk','marker','stamp','ribbon','theme'])}
       {toggle('Smooth curve', 'Curve', 'Brush')}{toggle('Close and fill path', 'Closed', 'Brush')}
       {toggle('Start arrowhead', 'Start', 'Brush')}{toggle('End arrowhead', 'End', 'Brush')}
@@ -90,7 +93,7 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
     {text && <>
       <label className="field">Text<textarea maxLength="4000" value={draft.Caption ?? layer.Caption}
         onChange={e => setDraft(previous => ({ ...previous, Caption: e.target.value }))} /></label>
-      {number('Font size', 'FontSize', 1, 600)}
+      {length('Font size', 'FontSize', 1, 600)}
       <details data-section="typography"><summary>Typography</summary>
         {field('Font family', 'Font', { group: 'Typography', maxLength: 150 })}
         <div className="field-grid">{toggle('Bold', 'Bold', 'Typography')}{toggle('Italic', 'Italic', 'Typography')}</div>
@@ -110,18 +113,18 @@ export function Inspector({ layer, apply, cutout, tracing, advanced }) {
       {number('Gradient angle (°)', 'GradientAngle', -360, 360, 'Appearance')}
       {choice('Fill pattern', 'Pattern', 'Appearance', ['none','paper','linen','waves','dots','image'])}
       {number('Pattern scale', 'PatternScale', .1, 12, 'Appearance')}
-      <div className="field-grid">{number('Pattern offset X', 'PatternX', -1000, 1000, 'Appearance')}
-        {number('Pattern offset Y', 'PatternY', -1000, 1000, 'Appearance')}</div>
+      <div className="field-grid">{length('Pattern offset X', 'PatternX', -1000, 1000, 'Appearance')}
+        {length('Pattern offset Y', 'PatternY', -1000, 1000, 'Appearance')}</div>
       {!stroke && <>{color('Outline colour', 'OutlineColor', 'Appearance')}
-        {number('Outline width', 'OutlineWidth', 0, 200, 'Appearance')}</>}
+        {length('Outline width', 'OutlineWidth', 0, 200, 'Appearance')}</>}
       {choice('Edge profile', 'Edge', 'Appearance', ['solid','dash','dot','double','triple'])}
     </details>}
     <details data-section="soft-edge"><summary>Soft edge</summary>{number('Edge feather', 'Feather', 0, 1, 'Appearance')}</details>
     <details data-section="shadow"><summary>Drop shadow</summary>
       {color('Shadow colour', 'ShadowColor', 'Appearance')}
-      <div className="field-grid">{number('Offset X', 'ShadowX', -1000, 1000, 'Appearance')}
-        {number('Offset Y', 'ShadowY', -1000, 1000, 'Appearance')}</div>
-      {number('Softness', 'ShadowBlur', 0, 100, 'Appearance')}
+      <div className="field-grid">{length('Offset X', 'ShadowX', -1000, 1000, 'Appearance')}
+        {length('Offset Y', 'ShadowY', -1000, 1000, 'Appearance')}</div>
+      {length('Softness', 'ShadowBlur', 0, 100, 'Appearance')}
       {number('Fade out', 'Fade', 0, 1, 'Appearance')}
     </details>
     {image && <>

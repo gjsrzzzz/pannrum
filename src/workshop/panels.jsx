@@ -24,6 +24,30 @@ export function Dialog({ title, children, close }) {
     <h2>{title}</h2>{children}<FlatButton icon="close" onClick={close}>Close</FlatButton>
   </section></div>;
 }
+export function RequestDetails({ diagnostic, message, logging, close }) {
+  const report = useRef(null);
+  const [copied, setCopied] = useState(false);
+  const details = JSON.stringify(diagnostic, null, 2);
+  async function copyDetails() {
+    try {
+      await navigator.clipboard.writeText(details);
+      setCopied(true);
+    } catch {
+      report.current.focus();
+      report.current.select();
+    }
+  }
+  return <Dialog title="Canvas Workshop request details" close={close}>
+    <p>{message}</p>
+    <p role="status">{logging === 'pending' ? 'Recording this error…' : logging === 'unavailable' ?
+      'The error log could not be reached. Copy the details to keep a record.' : logging === 'delivery' ?
+        'Use the reference to look up the delivery attempt.' : 'This error was logged.'}</p>
+    <label className="field">Diagnostic report
+      <textarea ref={report} value={details} readOnly rows={7} spellCheck={false} onFocus={event => event.currentTarget.select()} />
+    </label>
+    <FlatButton icon="copy" onClick={copyDetails}>{copied ? 'Copied' : 'Copy details'}</FlatButton>
+  </Dialog>;
+}
 export function useDialogFocus() {
   const ref = useRef(null);
   const focusable = () => Array.from(ref.current?.querySelectorAll('button:not(:disabled),input:not(:disabled),select,textarea,a[href],iframe') ?? [])

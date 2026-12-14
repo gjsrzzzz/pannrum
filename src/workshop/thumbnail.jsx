@@ -1,6 +1,7 @@
 import React from 'react';
 import { Kind, namedLayer, objectOrder } from './model.mjs';
 import { cssColor } from './render.mjs';
+import { rapidAppearances } from './rapid-appearance.mjs';
 
 const symbolPaths = {
   file: 'M5 2h7l3 3v9H5z M12 2v4h3',
@@ -36,9 +37,10 @@ export function LayerThumbnail({ layer }) {
 }
 
 export function PictureThumbnail({ project }) {
+  const appearance = rapidAppearances(project.Layers);
   return <svg className="picture-preview" viewBox={`0 0 ${project.Width} ${project.Height}`} aria-hidden="true">
     <rect width={project.Width} height={project.Height} fill={cssColor(project.Background)} />
-    {objectOrder(project).map(index => project.Layers[index]).filter(layer =>
+    {objectOrder(project).map(index => appearance(project.Layers[index])).filter(layer =>
       layer.Visible && namedLayer(project, layer.LayerId).Visible).slice(-40).map((layer, index) => {
       const { X, Y, Width, Height } = layer;
       const transform = `translate(${X} ${Y}) rotate(${layer.Angle} ${Width / 2} ${Height / 2})`;

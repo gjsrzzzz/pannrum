@@ -24,8 +24,28 @@ async function fileCommand(card, name) {
   await ribbon.getByRole('button', { name, exact: true }).click();
 }
 
+function disableWorkspace(browser) {
+  return browser.route('**/api/host/file-workspaces', route => route.fulfill({ status: 404, json: { message: 'Workspace unavailable' } }));
+}
+
+async function dragInsertedShape(page, card) {
+  const canvas = await card.getByLabel('Artwork canvas', { exact: true }).boundingBox();
+  const stage = await card.getByLabel('Artwork viewport', { exact: true }).boundingBox();
+  const x = Math.max(canvas.x, stage.x), y = Math.max(canvas.y, stage.y);
+  const width = Math.min(canvas.x + canvas.width, stage.x + stage.width) - x;
+  const height = Math.min(canvas.y + canvas.height, stage.y + stage.height) - y;
+  await page.mouse.move(x + width * .4, y + height * .4);
+  await page.mouse.down();
+  await page.mouse.move(x + width * .6, y + height * .6, { steps: 4 });
+  await page.mouse.up();
+}
+
 test('the bundled plugin exposes the fingerprinted Canvas Workshop', async t => {
   const h = await harness(t);
+  const { value: state } = await h.call('/api/host/state');
+  const plugin = state.plugins.find(item => item.id === 'canvas-workshop');
+  for (const name of ['rapid-create', 'rapid-edit'])
+    assert.ok(plugin.skills.some(skill => skill.name === name && skill.description.includes('Rapid')));
   const { response, value } = await h.call('/api/host/plugin/open', { id: 'canvas-workshop' });
   assert.equal(response.status, 200, JSON.stringify(value));
   const resource = value.resource.contents[0];
@@ -35,7 +55,7 @@ test('the bundled plugin exposes the fingerprinted Canvas Workshop', async t => 
   assert.equal(resource.text, await fs.readFile('dist/card.html', 'utf8'));
 });
 
-export async function exerciseCanvas(page, { downloads = true } = {}) {
+export async function exerciseCanvas(page, { downloads = true, workspaceFiles = true } = {}) {
   assert.equal(await page.locator('#workspace').isHidden(), true);
   await page.getByRole('button', { name: 'Canvas Workshop' }).click();
   await page.locator('body[data-workspace-view=inline]').waitFor();
@@ -64,9 +84,10 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   await expandRibbon.waitFor();
   assert.equal(await ribbon.getByRole('tabpanel', { name: 'Home', exact: true }).isVisible(), false);
   async function openExample(name) {
+    const title = workspaceFiles ? 'Open Examples' : 'Examples';
     await tab('File').click();
-    await ribbon.getByRole('button', { name: 'Open Examples', exact: true }).click();
-    await card.getByRole('dialog', { name: 'Open Examples' }).getByRole('button', { name, exact: true }).click();
+    await ribbon.getByRole('button', { name: title, exact: true }).click();
+    await card.getByRole('dialog', { name: title }).getByRole('button', { name, exact: true }).click();
   }
   await openExample('After the Rain');
   assert.equal(await documentName.textContent(), 'after-the-rain');
@@ -94,9 +115,9 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   await expandLayer(card, 'Layer 1');
   await tab('Draw').click();
   const toolbar = ribbon.getByRole('region', { name: 'Canvas tools' });
-  for (const name of ['Move', 'Brush', 'Line', 'Region', 'Pan', 'Curve', 'Freeform', 'Arrow', 'Rectangle', 'Ellipse']) {
+  for (const name of ['Select', 'Brush', 'Line', 'Select area', 'Pan', 'Curve', 'Freeform', 'Arrow', 'Rectangle', 'Ellipse']) {
     const control = toolbar.getByRole('button', { name, exact: true });
-    assert.equal((await control.textContent()).trim(), ['Move', 'Brush', 'Freeform'].includes(name) ? name : '');
+    assert.equal((await control.textContent()).trim(), ['Select', 'Brush', 'Select area', 'Freeform'].includes(name) ? name : '');
     await control.locator('svg').waitFor();
   }
   async function draw(fromX, fromY, toX, toY) {
@@ -136,6 +157,7 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   await card.getByRole('button', { name: 'Undo', exact: true }).click();
   await add.getByRole('button', { name: 'Add shape', exact: true }).click();
   await add.getByRole('button', { name: 'Insert star', exact: true }).click();
+  await dragInsertedShape(page, card);
   await card.getByRole('button', { name: 'Star Star' }).waitFor();
   await card.getByRole('textbox', { name: 'Name', exact: true }).fill('North star');
   await card.getByRole('button', { name: 'Apply changes' }).click();
@@ -156,9 +178,8 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
   await dialog.getByRole('button', { name: 'Apply' }).click();
   await card.locator('.drawing-metrics button').getByText('960 × 700 px', { exact: true }).waitFor();
   if (downloads) {
-    await fileCommand(card, 'Save As');
     const pending = page.waitForEvent('download');
-    await dialog.getByRole('button', { name: 'Save' }).click();
+    await fileCommand(card, 'Download project');
     const file = await pending;
     assert.equal(file.suggestedFilename(), 'after-the-rain.canvaswork');
     const project = parseProject(JSON.parse(await fs.readFile(await file.path(), 'utf8')));
@@ -167,7 +188,7 @@ export async function exerciseCanvas(page, { downloads = true } = {}) {
     assert.equal(project.Layers[0].X, 20);
     assert.equal(project.Layers.at(-2).Name, 'North star');
     const choosing = page.waitForEvent('filechooser');
-    await fileCommand(card, 'Open file');
+    await fileCommand(card, workspaceFiles ? 'Open file' : 'Upload file');
     await (await choosing).setFiles({ name: file.suggestedFilename(), mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)) });
     await card.getByText('Opened after-the-rain.canvaswork.').waitFor();
     const exported = {};
@@ -489,11 +510,12 @@ test('the local bridge edits, saves, reopens and exports artwork offline in Edge
   t.after(() => browser.close());
   const context = await browser.newContext({ viewport: { width: 1440, height: 920 }, acceptDownloads: true });
   await context.route('**/*', route => /^(http:\/\/127\.0\.0\.1:|blob:|data:)/.test(route.request().url()) ? route.continue() : route.abort());
+  await disableWorkspace(context);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(h.launch.url);
-  await exerciseCanvas(page);
+  await exerciseCanvas(page, { workspaceFiles: false });
   if (process.env.PANNRUM_TEST_SCREENSHOT)
     await page.screenshot({ path: process.env.PANNRUM_TEST_SCREENSHOT });
   await exercisePluginClose(page);
@@ -582,11 +604,61 @@ test('the object list and transform cursors keep overlapping objects independent
   assert.equal(await fore.getAttribute('aria-pressed'), 'true');
 });
 
+test('Select draws a marquee and the floating toolbar groups the moved objects', { timeout: 30000 }, async t => {
+  const browser = await chromium.launch({ executablePath: edge, headless: true, chromiumSandbox: false });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1340, height: 820 }, acceptDownloads: true });
+  page.setDefaultTimeout(5000);
+  const html = await fs.readFile('dist/card.html', 'utf8');
+  await page.route('http://localhost/workshop', route => route.fulfill({ contentType: 'text/html', body: html }));
+  await page.goto('http://localhost/workshop');
+  const project = { ...blank(560, 400), Layers: [
+    makeLayer(Kind.Rectangle, { Name: 'Left', X: 90, Y: 90, Width: 110, Height: 95 }),
+    makeLayer(Kind.Ellipse, { Name: 'Right', X: 255, Y: 120, Width: 100, Height: 85 }),
+    makeLayer(Kind.Star, { Name: 'Outside', X: 430, Y: 290, Width: 50, Height: 50 }),
+  ] };
+  await page.getByLabel('Open artwork', { exact: true }).setInputFiles({
+    name: 'marquee.canvaswork', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
+  });
+  await page.locator('.document-name').filter({ hasText: 'marquee' }).waitFor();
+  const canvas = page.getByLabel('Artwork canvas', { exact: true });
+  const drag = async (x1, y1, x2, y2) => {
+    const box = await canvas.boundingBox();
+    const point = (x, y) => [box.x + x * box.width / 560, box.y + y * box.height / 400];
+    await page.mouse.move(...point(x1, y1));
+    await page.mouse.down();
+    await page.mouse.move(...point(x2, y2), { steps: 6 });
+    await page.mouse.up();
+  };
+  // The marquee starts in the stage margin outside the artwork.
+  await drag(-12, 55, 386, 234);
+  await page.getByText('Selected 2 objects.', { exact: true }).waitFor();
+  const actions = page.getByRole('group', { name: 'Selection actions', exact: true });
+  await actions.waitFor({ state: 'hidden' });
+  await drag(132, 131, 172, 153);
+  const group = actions.getByRole('button', { name: 'Group', exact: true });
+  await group.waitFor();
+  await group.click();
+  await actions.getByRole('button', { name: 'Ungroup', exact: true }).waitFor();
+
+  const pending = page.waitForEvent('download');
+  await fileCommand(page, 'Download project');
+  const saved = parseProject(JSON.parse(await fs.readFile(await (await pending).path(), 'utf8')));
+  const [left, right, outside] = saved.Layers;
+  assert.ok(left.Group && left.Group === right.Group);
+  assert.equal(outside.Group, null);
+  const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1.5, `${actual} is near ${expected}`);
+  close(left.X, 130); close(left.Y, 112);
+  close(right.X, 295); close(right.Y, 142);
+  assert.equal(outside.X, 430);
+});
+
 test('named layers preserve stacking, visibility and locks across save and reopen', { timeout: 60000 }, async t => {
   const h = await harness(t);
   const browser = await chromium.launch({ executablePath: edge, headless: true, chromiumSandbox: false });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 940 }, acceptDownloads: true });
+  await disableWorkspace(page);
   await page.goto(h.launch.url);
   await page.getByRole('button', { name: 'Canvas Workshop', exact: true }).click();
   const card = page.frameLocator('#app-container iframe');
@@ -675,11 +747,8 @@ test('named layers preserve stacking, visibility and locks across save and reope
   const fileMenu = card.getByRole('region', { name: 'Editing ribbon' });
   await fileMenu.getByRole('tab', { name: 'File', exact: true }).click();
   assert.equal(await fileMenu.getByRole('button', { name: /scan/i }).count(), 0);
-  await fileMenu.getByRole('button', { name: 'Save As', exact: true }).click();
-  const save = card.getByRole('dialog', { name: 'Save As' });
-  await save.getByLabel('File name').fill('named-layers');
   const pending = page.waitForEvent('download');
-  await save.getByRole('button', { name: 'Save', exact: true }).click();
+  await fileMenu.getByRole('button', { name: 'Download project', exact: true }).click();
   const file = await pending;
   const bytes = await fs.readFile(await file.path());
   const saved = JSON.parse(bytes);
@@ -715,6 +784,7 @@ test('File examples open independent SVG projects and export an animated GIF', {
   t.after(() => browser.close());
   const context = await browser.newContext({ viewport: { width: 1440, height: 920 }, acceptDownloads: true });
   await context.route('**/*', route => /^(http:\/\/127\.0\.0\.1:|blob:|data:)/.test(route.request().url()) ? route.continue() : route.abort());
+  await disableWorkspace(context);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -729,6 +799,8 @@ test('File examples open independent SVG projects and export an animated GIF', {
   await ribbon.getByRole('button', { name: 'Expand ribbon', exact: true }).click();
   assert.deepEqual(await ribbon.getByRole('tab').allTextContents(), headings);
   let commandCount = 0;
+  const iconOwners = new Map();
+  const sameAction = new Map([['Print Reprints', 'Print and reprints']]);
   for (const name of headings) {
     await tab(name).click();
     const panel = ribbon.getByRole('tabpanel', { name, exact: true });
@@ -737,10 +809,37 @@ test('File examples open independent SVG projects and export an animated GIF', {
     const rows = await buttons.count();
     assert.ok(rows > 0, name + ' has a populated ribbon panel');
     assert.equal(await buttons.locator('svg').count(), rows, name + ' has icons for every command');
+    for (const command of await buttons.evaluateAll(items => items.map(button => ({
+      label: button.getAttribute('aria-label'),
+      paths: [...button.querySelectorAll('svg path')].map(path => path.getAttribute('d')).join(' '),
+    })))) {
+      const action = sameAction.get(command.label) ?? command.label;
+      assert.ok(command.paths, `${action} has a drawn icon`);
+      assert.equal(iconOwners.get(command.paths) ?? action, action, `Ribbon icon reused by ${action}`);
+      iconOwners.set(command.paths, action);
+    }
     commandCount += rows;
     if (name === 'File') await panel.getByRole('button', { name: 'Back to drawing' }).click();
   }
   assert.ok(commandCount >= 120);
+  await tab('Insert').click();
+  await ribbon.getByRole('button', { name: 'Shapes', exact: true }).click();
+  const shapeGallery = card.getByRole('dialog', { name: 'Shapes', exact: true });
+  const shapeButtons = shapeGallery.getByRole('button', { name: /^Insert / });
+  assert.deepEqual(await shapeButtons.allTextContents(), [
+    'Insert rectangle', 'Insert ellipse', 'Insert triangle', 'Insert star', 'Insert arrow', 'Insert diamond',
+    'Insert callout', 'Insert banner', 'Insert hexagon', 'Insert chevron', 'Insert trapezoid', 'Insert pentagon'
+  ]);
+  const silhouettes = await shapeButtons.locator('svg path').evaluateAll(paths => paths.map(path => path.getAttribute('d')));
+  assert.equal(new Set(silhouettes).size, 12);
+  assert.ok(silhouettes.every(path => path.endsWith('Z')));
+  if (process.env.PANNRUM_SHAPES_SCREENSHOT)
+    await shapeGallery.screenshot({ path: process.env.PANNRUM_SHAPES_SCREENSHOT });
+  await shapeGallery.getByRole('button', { name: 'Insert star', exact: true }).click();
+  await dragInsertedShape(page, card);
+  await card.getByText('1 object', { exact: true }).waitFor();
+  await card.getByRole('button', { name: 'Undo', exact: true }).click();
+  await card.getByText('0 objects', { exact: true }).waitFor();
   await tab('Home').click();
   const home = ribbon.getByRole('tabpanel', { name: 'Home', exact: true });
   const copy = home.getByRole('button', { name: 'Copy objects', exact: true });
@@ -800,9 +899,9 @@ test('File examples open independent SVG projects and export an animated GIF', {
   await main.getByRole('button', { name: 'Hide scratch area', exact: true }).click();
   async function example(name) {
     await card.getByRole('tab', { name: 'File', exact: true }).click();
-    await card.getByText('Open Examples', { exact: true }).click();
-    const catalog = card.getByRole('dialog', { name: 'Open Examples' });
-    assert.equal(await catalog.locator('.picture-preview').count(), 6);
+    await card.getByRole('button', { name: 'Examples', exact: true }).click();
+    const catalog = card.getByRole('dialog', { name: 'Examples', exact: true });
+    assert.equal(await catalog.locator('.picture-preview').count(), 7);
     await catalog.getByRole('button', { name, exact: true }).click();
     await expandLayer(card, 'Layer 1');
   }
@@ -831,6 +930,7 @@ test('File examples open independent SVG projects and export an animated GIF', {
   await tab('Insert').click();
   await main.getByRole('button', { name: 'Shapes', exact: true }).click();
   await card.getByRole('dialog', { name: 'Shapes', exact: true }).getByRole('button', { name: 'Insert diamond', exact: true }).click();
+  await dragInsertedShape(page, card);
   await example('Coastal Motion Study');
   await card.getByRole('button', { name: 'coastal-field-day •', exact: true }).click();
   await card.getByRole('button', { name: 'Diamond Diamond', exact: true }).waitFor();
@@ -910,6 +1010,7 @@ test('the side panels collapse independently and leave room for the drawing at n
   assert.ok((await stage.boundingBox()).width < narrowWidth);
   await layers.getByRole('button', { name: 'Add shape', exact: true }).click();
   await layers.getByRole('button', { name: 'Insert rectangle', exact: true }).click();
+  await dragInsertedShape(page, card);
   const ribbon = card.getByRole('region', { name: 'Editing ribbon' });
   await ribbon.getByRole('tab', { name: 'Format', exact: true }).click();
   await ribbon.getByRole('button', { name: 'Two-Color Gradient', exact: true }).click();
@@ -974,6 +1075,7 @@ test('the shared colour chooser edits canvas, brush, object, photo and effect co
   const add = card.getByRole('group', { name: 'Add artwork' });
   await add.getByRole('button', { name: 'Add shape', exact: true }).click();
   await add.getByRole('button', { name: 'Insert rectangle', exact: true }).click();
+  await dragInsertedShape(page, card);
   await choose('Colour', '#112233', { opacity: '50' });
   await properties.getByText('Gradient and outline', { exact: true }).click();
   await choose('Second colour', '#445566');
@@ -1004,10 +1106,8 @@ test('the shared colour chooser edits canvas, brush, object, photo and effect co
   await properties.getByRole('button', { name: 'Apply changes', exact: true }).click();
   await card.getByText('Updated colour-test.', { exact: true }).waitFor();
 
-  await fileCommand(card, 'Save project');
-  const save = card.getByRole('dialog', { name: 'Save project', exact: true });
   const pending = page.waitForEvent('download');
-  await save.getByRole('button', { name: 'Save', exact: true }).click();
+  await fileCommand(card, 'Download project');
   const file = await pending;
   const project = parseProject(JSON.parse(await fs.readFile(await file.path(), 'utf8')));
   const [rectangle, line, photo] = project.Layers;

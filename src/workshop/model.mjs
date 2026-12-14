@@ -1,8 +1,11 @@
 import { z } from 'zod';
+import { rapidMember } from './rapid-schema.mjs';
 
 export const Kind = { Rectangle: 0, Ellipse: 1, Text: 2, Image: 3, Triangle: 4, Star: 5, Arrow: 6, Stroke: 7,
   Diamond: 8, Callout: 9, Banner: 10, Hexagon: 11, Chevron: 12, Trapezoid: 13, Pentagon: 14 };
 export const kindNames = Object.keys(Kind);
+export const shapeKinds = [Kind.Rectangle, Kind.Ellipse, Kind.Triangle, Kind.Star, Kind.Arrow, Kind.Diamond, Kind.Callout,
+  Kind.Banner, Kind.Hexagon, Kind.Chevron, Kind.Trapezoid, Kind.Pentagon];
 export const maxSide = 8192;
 export const maxPixels = 24_000_000;
 export const maxFile = 160 * 1024 * 1024;
@@ -75,6 +78,8 @@ const layerSchema = z.object({
   Appearance: appearance.prefault({}), Typography: typography.prefault({}), Photo: photo.prefault({}),
   Transform: transform.prefault({}), Brush: brush.prefault({}), Web: web.prefault({}),
   Group: z.string().max(100).nullable().default(null),
+  Rapid: rapidMember.optional(),
+  PausedRapid: rapidMember.optional(),
   LayerId: z.string().min(1).max(100).nullable().default(null),
   Masks: z.array(masks).max(20).default([]),
   Effects: z.array(z.object({ Name: z.enum(effectNames), Amount: number(0, 1),

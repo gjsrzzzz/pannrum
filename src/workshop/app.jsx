@@ -2,32 +2,44 @@ import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'reac
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { App as McpApp } from '@modelcontextprotocol/ext-apps';
+import { formatLength } from '../../vendor/pannrum-rapid/src/rapid/connection.ts';
 import { Inspector, Property, submitOnEnter } from './inspector.jsx';
-import { blank, canEditObject, clamp, inversePoint, Kind, kindNames, makeLayer, maxLayers, maxNamedLayers, maxPixels, maxPoints,
+import { blank, canEditObject, clamp, inversePoint, Kind, kindNames, shapeKinds, makeLayer, maxLayers, maxNamedLayers, maxPixels, maxPoints,
   maxSide, namedLayer, normalizePoint, objectOrder, parseLayer, parseProject, resize, stroke } from './model.mjs';
 import { hit, loadImages, paint } from './render.mjs';
+import {RapidCreationDialog, useRapidEditor} from './rapid-editor.jsx';
+import {RapidTextDialog} from './rapid-text-dialog.jsx';
+import { canvasServiceOrigin, listenForArtwork } from './canvas-inbox.mjs';
+import { readDrawingLink } from './drawing-link.mjs';
+import { appendRefusalCodes, diagnosticFor, diagnosticMessage, diagnosticSchema, readDiagnosticLink } from './request-diagnostic.mjs';
+import { LayoutMeasurements } from './layout-measurements.jsx';
+import { useTouchViewport } from './touch-viewport.mjs';
+import { SelectionToolbar } from './selection-toolbar.jsx';
+import {checkRapidEdit,openRapid,writeRapid} from './rapid.mjs';
 import { download, photoTypes, projectBlob, readPhoto, readProject, renderImage } from './files.mjs';
 import { examples, stock, svgBytes } from './examples.mjs';
 import { arrangeLayers, bounds, fitPicture, guidesFrom, localToWorld, measure, paperSizes, rotateLayers, scaleLayers, selectionProject } from './workspace.mjs';
-import { resizeSelection, rotateSelection, selectionFrame, selectionHandles } from './selection.mjs';
+import { resizeSelection, rotateSelection, selectionFrame, selectionHandles, transformHandleRadius } from './selection.mjs';
 import { dataUrl, printPage, webPage } from './output.mjs';
-import { CanvasOptions, Choice, Dialog, EditorMenu, EffectControls, MaskControls, OutputPreview, useDialogFocus } from './panels.jsx';
+import { CanvasOptions, Choice, Dialog, EditorMenu, EffectControls, MaskControls, OutputPreview, RequestDetails, useDialogFocus } from './panels.jsx';
 import { ColourChooser, ColourField } from './colours.jsx';
 import { LayerThumbnail, PictureThumbnail } from './thumbnail.jsx';
 import { CommandButton, FlatButton, Ribbon, RibbonIcon, ToolbarButton } from './ribbon.jsx';
 import { applyPreset, applyScheme, presets } from './presets.mjs';
 import { ExampleCatalog, OpenPictures, PresetCatalog, StockCatalog, VisualBrowser } from './catalog.jsx';
 import { followEdges } from './pixels.mjs';
-import { applyPictureEdits, describePicture, pictureTools, runPictureTool } from './prompt-tools.mjs';
+import { applyPictureAppend, applyPictureEdits, describePicture, parsePictureAppend, pictureTools, runPictureTool } from './prompt-tools.mjs';
 
 const app = new McpApp({ name: 'Canvas Workshop', version: '0.1.0' }, { availableDisplayModes: ['inline', 'fullscreen'], tools: {} },
   { autoResize: false });
 const cardRevision = document.documentElement.dataset.cardRevision;
-const kinds = [Kind.Rectangle, Kind.Ellipse, Kind.Triangle, Kind.Star, Kind.Arrow, Kind.Diamond, Kind.Callout, Kind.Banner,
-  Kind.Hexagon, Kind.Chevron, Kind.Trapezoid, Kind.Pentagon];
+const emptyStatus = 'Add an object, drop a photo, or open a picture.';
+const readOnlyDialogs = new Set(['About Canvas Workshop', 'Contents and Index', 'Format support', 'Shortcuts', 'Tutorial', 'What’s This?']);
 const canvasToolIcons = { Move: 'pointer', Region: 'region', Pan: 'pan', Brush: 'brush', Line: 'line',
-  Curve: 'curve', Freeform: 'freeform', Arrow: 'arrow', Rectangle: 'rectangle', Ellipse: 'ellipse', Nodes: 'nodes' };
-const dragShapes = Object.fromEntries(kinds.filter(kind => kind !== Kind.Arrow).map(kind => [kindNames[kind], kind]));
+  Curve: 'curve', Freeform: 'freeform', Arrow: 'arrowLine', Rectangle: 'rectangle', Ellipse: 'ellipse', Nodes: 'nodes' };
+const dragShapes = Object.fromEntries(shapeKinds.filter(kind => kind !== Kind.Arrow).map(kind => [kindNames[kind], kind]));
+const insertShapes = Object.fromEntries(shapeKinds.map(kind => ['Insert ' + kindNames[kind], kind]));
+const shapeKind = tool => insertShapes[tool] ?? dragShapes[tool];
 const drawingTools = ['Move', 'Brush', 'Region', 'Pan', 'Line', 'Curve', 'Freeform', 'Arrow', 'Rectangle', 'Ellipse'];
 const narrowPanels = '(max-width: 810px)';
 const freshHistory = source => {
@@ -39,6 +51,11 @@ const makeDocument = (id, project, name) => {
   const history = freshHistory(project);
   return { id, history, name, saved: history.current.project };
 };
+
+function drawingInputKey(input) {
+  return JSON.stringify(input, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+}
 function Ruler({ pixels, css, origin, units, dpi, vertical }) {
   const factor = measure(units, dpi), scale = css / pixels;
   const target = 42 / scale / factor;
@@ -51,7 +68,7 @@ function Ruler({ pixels, css, origin, units, dpi, vertical }) {
     width={vertical ? 20 : css} height={vertical ? css : 20}>
     {values.map(([value, position]) => <g key={position} transform={vertical ? `translate(0 ${position})` : `translate(${position} 0)`}>
       <path d={vertical ? 'M14 0h6' : 'M0 14v6'} />
-      <text x={vertical ? 2 : 3} y={vertical ? 10 : 11}>{Number(value.toFixed(3))}</text>
+      <text x={vertical ? 2 : 3} y={vertical ? 10 : 11}>{formatLength(value)}</text>
     </g>)}
   </svg>;
 }
@@ -66,6 +83,7 @@ function FileDialog({ mode, project, filename, close, apply, busy, hasSelection,
   const initialScale = preset?.format === 'gif' ? Math.min(1, 640 / Math.max(project.Width, project.Height)) : 1;
   const [width, setWidth] = useState(Math.max(1, Math.round(project.Width * initialScale)));
   const [height, setHeight] = useState(Math.max(1, Math.round(project.Height * initialScale)));
+  const [dimensionDraft, setDimensionDraft] = useState(null);
   const [left, setLeft] = useState(0);
   const [top, setTop] = useState(0);
   const [background, setBackground] = useState(project.Background);
@@ -89,13 +107,21 @@ function FileDialog({ mode, project, filename, close, apply, busy, hasSelection,
   const submit = () => apply({ width: +width, height: +height, left: +left, top: +top, units, dpi: +dpi, scope,
     background, name: name.trim(), extension, quality: +quality, matte, duration: +duration, fps: +fps, plays: +plays, selection });
   const factor = measure(units, +dpi || 96);
-  const dimension = (label, value, onChange, otherValue, onOtherChange) => <Property label={label + ' (' + units + ')'}
-    type="number" required step="any" min={1 / factor} max={maxSide / factor} value={Number((value / factor).toFixed(4))}
-    onChange={next => {
-      const pixels = Math.round(Number(next) * factor);
-      onChange(pixels);
-      if (lock && value) onOtherChange(Math.max(1, Math.round(pixels * otherValue / value)));
-    }} />;
+  const dimension = (label, value, onChange, otherValue, onOtherChange) => {
+    const draft = dimensionDraft?.label === label ? dimensionDraft.value : undefined;
+    const shown = formatLength(value / factor);
+    const validDisplay = draft === undefined && value >= 1 && value <= maxSide;
+    // Rounded display values can fall just outside the exact limits in physical units.
+    return <Property label={label + ' (' + units + ')'} type="number" required step="any"
+      min={validDisplay ? Math.min(1 / factor, Number(shown)) : 1 / factor}
+      max={validDisplay ? Math.max(maxSide / factor, Number(shown)) : maxSide / factor}
+      value={draft ?? shown} onBlur={() => setDimensionDraft(null)} onChange={next => {
+        setDimensionDraft({ label, value: next });
+        const pixels = Math.round(Number(next) * factor);
+        onChange(pixels);
+        if (lock && value) onOtherChange(Math.max(1, Math.round(pixels * otherValue / value)));
+      }} />;
+  };
   return <div className="dialog-backdrop">
     <form ref={focus.ref} className="file-dialog" role="dialog" aria-modal="true" aria-label={mode} onSubmit={e => e.preventDefault()}
       onKeyDown={event => { focus.onKeyDown(event); submitOnEnter(event, submit); }}>
@@ -174,8 +200,9 @@ function Workshop() {
   const { history, name: filename } = active;
   const updateActive = modify => setDocuments(items => items.map(item => item.id === active.id ? modify(item) : item));
   const setHistory = update => updateActive(item => ({ ...item, history: typeof update === 'function' ? update(item.history) : update }));
-  const [status, setStatus] = useState('Add an object, drop a photo, or open a picture.');
+  const [status, setStatus] = useState(emptyStatus);
   const [error, setError] = useState('');
+  const [requestDetails, setRequestDetails] = useState(null);
   const [mode, setMode] = useState('inline');
   const [canFullscreen, setCanFullscreen] = useState(false);
   const [tool, setTool] = useState('Move');
@@ -204,7 +231,8 @@ function Workshop() {
   const [solidPalette, setSolidPalette] = useState(false);
   const copiedFormat = useRef(null);
   const fillInput = useRef(null), captureInput = useRef(null);
-  const [zoom, setZoom] = useState(null);
+  const [zoom, changeZoom] = useState(null);
+  const [touchPadding, setTouchPadding] = useState(false);
   const [viewport, setViewport] = useState({ width: 560, height: 388 });
   const [images, setImages] = useState(new Map());
   const [preview, setPreview] = useState(null);
@@ -215,6 +243,8 @@ function Workshop() {
   const [busy, setBusy] = useState(false);
   const [inspectorRevision, setInspectorRevision] = useState(0);
   const [connected, setConnected] = useState(false);
+  const workspaceFiles = connected && Boolean(app.getHostCapabilities()?.experimental?.['io.pannrum.workspaceFiles']);
+  const canBrowse = workspaceFiles || window.parent === window;
   const [scratch, setScratch] = useState(false);
   const [grid, setGrid] = useState(false), [snap, setSnap] = useState(false), [showGuides, setShowGuides] = useState(false);
   const [gridSize, setGridSize] = useState(16);
@@ -229,12 +259,18 @@ function Workshop() {
   const [cloneSource, setCloneSource] = useState(null);
   const [cursor, setCursor] = useState(null);
   const [cursorMode, setCursorMode] = useState(null);
+  const [selectionPointer, setSelectionPointer] = useState(() => matchMedia('(hover: none)').matches ? 'touch' : 'mouse');
+  const [keyboardCanvas, setKeyboardCanvas] = useState(false);
+  const [largeHandles, setLargeHandles] = useState(() => matchMedia('(any-pointer: coarse)').matches);
   const [sampleColor, setSampleColor] = useState('');
   const [transfer, setTransfer] = useState(null);
   const [transferInput, setTransferInput] = useState('');
+  const [appendAddress, setAppendAddress] = useState('');
   const [rulers, setRulers] = useState(false);
   const [query, setQuery] = useState(''), [savedSearches, setSavedSearches] = useState([]);
   const drag = useRef(null), objectDrag = useRef(null), pending = useRef(false), canvas = useRef(), stage = useRef(), root = useRef();
+  const [hostContext, setHostContext] = useState(null);
+  const [showLayoutMeasurements, setShowLayoutMeasurements] = useState(false);
   const openInput = useRef(), photoInput = useRef(), replaceInput = useRef(), batchInput = useRef(), folderInput = useRef(),
     clipboard = useRef([]), copiedEffects = useRef(null);
   const { project, selected, selection = [], activeLayerId } = history.current;
@@ -249,15 +285,42 @@ function Workshop() {
   const layoutHeight = Math.max(project.Height, workspaceBounds?.Bottom ?? 0) + origin.Y + (scratch ? 36 : 0);
   const fit = Math.max(.01, Math.min(1, (viewport.width - 44) / project.Width, (viewport.height - 44) / project.Height));
   const scale = zoom ?? fit;
+  const zoomPercent = Math.round(scale * 100);
   const cssWidth = Math.max(1, Math.round(layoutWidth * scale));
   const cssHeight = Math.max(1, Math.round(layoutHeight * scale));
   const uiScale = cssWidth / layoutWidth;
   const transformFrame = selectionFrame(layers, selection);
+  const drawingShape = shapeKind(tool) !== undefined;
+  const rapid=useRapidEditor({project,selection,selected,enabled:(tool==='Move'||drawingShape)&&!play,drawing:drawingShape,
+    onChange:next=>commit(next,selected,selection,activeLayer.Id,true),
+    onInsert:({project:next,index,indices})=>{
+      commit(next,index,indices,activeLayer.Id,true);
+      setLayerExpanded(activeLayer.Id,true);
+      setStatus('Added ' + next.Layers[index].Name.toLowerCase() + ' to the Rapid Group.');
+    },
+    onStart:()=>{setTool('Move');setPlay(false);setEffectPreview(null);setError('');openPanel('Properties',true);
+      setStatus('Editing Rapid Group. Drag an object or connect its edges. Escape exits one level.');},
+    onExit:()=>setStatus('Exited group editing.'),
+    onError:setError,canvas,origin,layoutWidth,layoutHeight,uiScale,largeHandles});
+  const touch = useTouchViewport({ stage, canvas, scale, zoom, padded: touchPadding,
+    setView: value => { setTouchPadding(true); changeZoom(value); },
+    cancelEdit: () => { cancelCanvasGesture(); rapid.cancel(); setCursor(null); } });
   const pixelRatio = Math.min(devicePixelRatio || 1, 2, maxSide / Math.max(cssWidth, cssHeight),
     Math.sqrt(24_000_000 / (cssWidth * cssHeight)));
 
+  function setZoom(value) {
+    if (value === null) {
+      touch.reset();
+      setTouchPadding(false);
+    }
+    changeZoom(value);
+  }
+
   function commit(next, nextSelected = selected, nextSelection = nextSelected === selected ? selection : nextSelected < 0 ? [] : [nextSelected],
-    nextActiveLayerId = activeLayer.Id) {
+    nextActiveLayerId = activeLayer.Id, rapidChange=false) {
+    if(!rapidChange){
+      try {checkRapidEdit(project,next)}catch(err){setError(err.message);return}
+    }
     const order = objectOrder(next);
     const eligible = nextSelection.map(index => order.indexOf(index)).filter(index => canEditObject(next, next.Layers[order[index]]));
     const primary = order.indexOf(nextSelected);
@@ -272,7 +335,7 @@ function Workshop() {
   function objectIndices(index, individual = false) {
     if (!canEditObject(project, layers[index])) return [];
     const group = layers[index]?.Group;
-    return group && !individual ? layers.flatMap((item, i) => item.Group === group && canEditObject(project, item) ? [i] : []) : [index];
+    return group && (!individual || layers[index].Rapid) ? layers.flatMap((item, i) => item.Group === group && canEditObject(project, item) ? [i] : []) : [index];
   }
   function select(next, additive = false, individual = false) {
     const targets = objectIndices(next, individual);
@@ -289,6 +352,7 @@ function Workshop() {
     setCloneSource(null);
   }
   function travel(direction) {
+    rapid.cancel();
     setHistory(value => {
       const source = direction === 'before' ? value.before : value.after;
       if (!source.length) return value;
@@ -313,6 +377,7 @@ function Workshop() {
   }
   function activate(id) {
     if (busy || drag.current) return;
+    rapid.exit();
     setActiveId(id);
     setZoom(null);
     setTool('Move');
@@ -522,6 +587,24 @@ function Workshop() {
     event.target.value = '';
     if (file) importFile(file, addPhoto);
   }
+  async function openWorkspaceFile({ path, data }) {
+    const name = path.split('/').at(-1);
+    if (!/\.canvaswork$/i.test(name) || pending.current) throw Error('Choose a Canvas Workshop project when the editor is ready.');
+    const file = new File([Uint8Array.fromBase64(data)], name);
+    replace(await readProject(file), name.replace(/\.canvaswork$/i, ''));
+    setStatus('Opened ' + name + '.');
+  }
+  async function requestProjectOpen() {
+    if (!app.getHostCapabilities()?.experimental?.['io.pannrum.workspaceFiles']) { openInput.current.click(); return; }
+    try {
+      const result = await app.callServerTool({ name: 'pannrum_pick_workspace_file', arguments: {} });
+      if (result.isError) throw Error(result.content?.[0]?.text ?? 'Could not browse the workspace.');
+      if (!result.structuredContent) return;
+      await openWorkspaceFile(result.structuredContent);
+      const { path, revision } = result.structuredContent;
+      await app.callServerTool({ name: 'pannrum_workspace_file_opened', arguments: { path, revision } });
+    } catch (error) { setError(error.message); }
+  }
   function importFile(file, addPhoto) {
     return run(async () => {
       if (addPhoto) {
@@ -544,28 +627,18 @@ function Workshop() {
       }
     });
   }
-  async function openWorkspaceFile({ path, data }) {
-    const name = path.split('/').at(-1);
-    if (!/\.canvaswork$/i.test(name) || pending.current) throw Error('Choose a Canvas Workshop project when the editor is ready.');
-    const file = new File([Uint8Array.fromBase64(data)], name);
-    replace(await readProject(file), name.replace(/\.canvaswork$/i, ''));
-    setStatus('Opened ' + name + '.');
-  }
-  async function requestProjectOpen() {
-    if (!app.getHostCapabilities()?.experimental?.['io.pannrum.workspaceFiles']) { openInput.current.click(); return; }
-    try {
-      const result = await app.callServerTool({ name: 'pannrum_pick_workspace_file', arguments: {} });
-      if (result.isError) throw Error(result.content?.[0]?.text ?? 'Could not browse the workspace.');
-      if (!result.structuredContent) return;
-      await openWorkspaceFile(result.structuredContent);
-      const { path, revision } = result.structuredContent;
-      await app.callServerTool({ name: 'pannrum_workspace_file_opened', arguments: { path, revision } });
-    } catch (error) { setError(error.message); }
-  }
-  async function deliver(blob, name) {
+  async function deliver(blob, name, downloadCopy = false) {
+    if (workspaceFiles && !downloadCopy) {
+      const result = await app.callServerTool({ name: 'pannrum_save_workspace_file', arguments: {
+        filename: name, data: (await dataUrl(blob)).split(',')[1],
+      } });
+      if (result.isError) throw Error(result.content?.[0]?.text ?? 'The workspace file could not be saved.');
+      return Boolean(result.structuredContent?.saved);
+    }
     if (connected && app.getHostCapabilities()?.downloadFile) {
       const resource = { uri: 'file:///' + encodeURIComponent(name), mimeType: blob.type,
-        blob: (await dataUrl(blob)).split(',')[1] };
+        blob: (await dataUrl(blob)).split(',')[1],
+        ...(downloadCopy && { _meta: { 'io.pannrum.downloadCopy': true } }) };
       const result = await app.downloadFile({ contents: [{ type: 'resource', resource }] });
       if (result.isError) throw Error('The host declined the download. The picture is still open.');
       return true;
@@ -574,17 +647,22 @@ function Workshop() {
       download(blob, name);
       return true;
     }
+    if (window.openai?.uploadFile && window.openai?.getFileDownloadUrl) {
+      setTransfer({ name, blob });
+      setDialog('Download through ChatGPT');
+      return false;
+    }
     setTransfer({ name, data: blob.type === 'application/json' || blob.type === 'text/html' ?
       await blob.text() : await dataUrl(blob) });
     setDialog('Copy output');
     return false;
   }
-  async function saveProject(name) {
+  async function saveProject(name, downloadCopy = false) {
     const basename = name.replace(/\.canvaswork$/i, '');
     if (!basename || /[<>:"/\\|?*\u0000-\u001f]/.test(basename)) throw Error('Enter a valid file name.');
-    if (!await deliver(projectBlob(project), basename + '.canvaswork')) return false;
-    updateActive(item => ({ ...item, name: basename, saved: project }));
-    setStatus(app.getHostCapabilities()?.experimental?.['io.pannrum.workspaceFiles'] ? 'Saved to workspace.' : 'Prepared ' + basename + '.canvaswork for download.');
+    if (!await deliver(projectBlob(project), basename + '.canvaswork', downloadCopy)) return false;
+    if (!workspaceFiles || !downloadCopy) updateActive(item => ({ ...item, name: basename, saved: project }));
+    setStatus(workspaceFiles && !downloadCopy ? 'Saved to workspace.' : 'Prepared ' + basename + '.canvaswork for download.');
     return true;
   }
   function applyDialog(values) {
@@ -843,13 +921,14 @@ function Workshop() {
     const ctx = canvas.current.getContext('2d');
     return layers.findLastIndex(item => canEditObject(project, item) && hit(ctx, item, at));
   }
-  function transformAt(at) {
+  function transformAt(at, pointerType, large = largeHandles) {
     if (play) return null;
-    if (backgroundHandles && Math.hypot(at.X - project.Width, at.Y - project.Height) * uiScale <= 7)
+    const radius = transformHandleRadius(pointerType);
+    if (backgroundHandles && Math.hypot(at.X - project.Width, at.Y - project.Height) * uiScale <= radius)
       return { type: 'Resize background', cursor: 'nwse-resize' };
     if (!transformFrame) return null;
-    let nearest = null, distance = 7;
-    for (const handle of selectionHandles(transformFrame, uiScale).handles) {
+    let nearest = null, distance = radius;
+    for (const handle of selectionHandles(transformFrame, uiScale, large).handles) {
       const d = Math.hypot(handle.X - at.X, handle.Y - at.Y) * uiScale;
       if (d < distance) { nearest = handle; distance = d; }
     }
@@ -857,57 +936,88 @@ function Workshop() {
   }
   function movePointer(event) {
     const at = point(event);
+    setSelectionPointer(event.pointerType);
     setCursor(at);
     if (tool === 'Move') setCursorMode(drag.current?.cursor ??
-      (event.altKey ? null : transformAt(at)?.cursor) ?? (objectAt(at) >= 0 ? 'move' : 'default'));
+      (event.altKey ? null : transformAt(at, event.pointerType)?.cursor) ?? (objectAt(at) >= 0 ? 'move' : 'default'));
     const frame = updateGesture(event, at);
     if (frame) setPreview(frame);
   }
   function down(event) {
     if (event.button !== 0 || drag.current || pending.current) return;
-    if (layerBlocked && (['Brush','Line','Curve','Freeform','Arrow'].includes(tool) || Object.hasOwn(dragShapes, tool))) {
+    setSelectionPointer(event.pointerType);
+    setCursor(null);
+    const large = event.pointerType === 'touch' || event.pointerType === 'pen' || largeHandles;
+    if (large !== largeHandles) setLargeHandles(large);
+    if (layerBlocked && (['Brush','Line','Curve','Freeform','Arrow'].includes(tool) || drawingShape)) {
       setError('Select a visible, unlocked layer to draw.'); return;
     }
     const at = point(event);
+    const tap = action => {
+      if (event.pointerType !== 'touch') return action();
+      drag.current = { id: event.pointerId, tool: 'Tap', action };
+      canvas.current.setPointerCapture(event.pointerId);
+    };
+    if (tool === 'SelectMultiple') {
+      const index = objectAt(at);
+      if (index >= 0) tap(() => select(index, true));
+      return;
+    }
     if (tool === 'Format Painter') {
       const index = objectAt(at);
       if (index < 0) return;
-      const next = layers.map((item, i) => i === index ? parseLayer({ ...item, ...copiedFormat.current }) : item);
-      commit({ ...project, Layers: next }, index);
-      setTool('Move');
-      setStatus('Applied formatting to ' + next[index].Name + '.');
+      tap(() => {
+        const next = layers.map((item, i) => i === index ? parseLayer({ ...item, ...copiedFormat.current }) : item);
+        commit({ ...project, Layers: next }, index);
+        setTool('Move');
+        setStatus('Applied formatting to ' + next[index].Name + '.');
+      });
       return;
     }
     if (tool === 'Sample') {
-      const x = Math.floor((at.X + origin.X) * canvas.current.width / layoutWidth);
-      const y = Math.floor((at.Y + origin.Y) * canvas.current.height / layoutHeight);
-      const pixel = canvas.current.getContext('2d').getImageData(x, y, 1, 1).data;
-      const bytes = Array.from(pixel, value => value.toString(16).padStart(2, '0'));
-      const hex = '#' + (pixel[3] === 255 ? '' : bytes[3]) + bytes.slice(0, 3).join('');
-      setSampleColor(hex); setTool('Move'); setDialog('Palette'); return;
-    }
-    if (tool === 'Repair' && repair.mode === 'clone' && (event.altKey || !cloneSource)) {
-      setCloneSource(photoPoint(at));
-      setStatus('Clone source set. Paint on the destination area. Use Alt-click to pick a new source.');
+      tap(() => {
+        const x = Math.floor((at.X + origin.X) * canvas.current.width / layoutWidth);
+        const y = Math.floor((at.Y + origin.Y) * canvas.current.height / layoutHeight);
+        const pixel = canvas.current.getContext('2d').getImageData(x, y, 1, 1).data;
+        const bytes = Array.from(pixel, value => value.toString(16).padStart(2, '0'));
+        const hex = '#' + (pixel[3] === 255 ? '' : bytes[3]) + bytes.slice(0, 3).join('');
+        setSampleColor(hex); setTool('Move'); setDialog('Palette');
+      });
       return;
     }
-    if (tool === 'Move') {
-      const handle = event.altKey ? null : transformAt(at);
+    if (tool === 'Repair' && repair.mode === 'clone' && (event.altKey || !cloneSource)) {
+      tap(() => {
+        setCloneSource(photoPoint(at));
+        setStatus('Clone source set. Paint on the destination area. Use Alt-click to pick a new source.');
+      });
+      return;
+    }
+    if (drawingShape) {
+      if (layers.length >= maxLayers) { setError('This project already has 250 objects.'); return; }
+      const placement = rapid.shapePlacement(at);
+      const start = drawPoint(at);
+      drag.current = { id: event.pointerId, tool, placement, exitGroup: rapid.active && !placement,
+        start: placement ? placement.toLocal(start) : start };
+    } else if (tool === 'Move') {
+      const handle = event.altKey ? null : transformAt(at, event.pointerType, large);
       if (handle) {
         drag.current = { id: event.pointerId, start: at, indices: selection, frame: transformFrame,
           handle, tool: handle.type, cursor: handle.cursor };
         setCursorMode(handle.cursor);
-        event.currentTarget.setPointerCapture(event.pointerId); return;
+        canvas.current.setPointerCapture(event.pointerId); return;
       }
       const index = objectAt(at);
       const additive = event.shiftKey || event.ctrlKey || event.metaKey;
-      const targets = objectIndices(index, event.altKey);
-      const keep = !event.altKey && targets.length > 0 && targets.every(target => selection.includes(target));
-      const indices = keep ? selection : targets;
-      if (additive || !keep) select(index, additive, event.altKey);
-      if (additive) return;
-      if (index < 0) return;
-      drag.current = { id: event.pointerId, start: at, index, indices, source: layers[index], tool, cursor: 'move' };
+      if (index < 0) {
+        drag.current = { id: event.pointerId, points: [drawPoint(at)], tool: 'Region', additive };
+      } else {
+        const targets = objectIndices(index, event.altKey);
+        const keep = !event.altKey && targets.every(target => selection.includes(target));
+        const indices = keep ? selection : targets;
+        if (additive || !keep) select(index, additive, event.altKey);
+        if (additive) return;
+        drag.current = { id: event.pointerId, start: at, index, indices, source: layers[index], tool, cursor: 'move' };
+      }
     } else if (tool === 'Pan') {
       drag.current = { id: event.pointerId, tool, x: event.clientX, y: event.clientY, left: stage.current.scrollLeft, top: stage.current.scrollTop };
     } else if (tool === 'Nodes' && layer?.Kind === Kind.Stroke) {
@@ -918,13 +1028,14 @@ function Workshop() {
       const path = near < 0 ? [...layer.Path, target] : layer.Path.slice();
       drag.current = { id: event.pointerId, tool, index: selected, node: near >= 0 ? near : path.length - 1, path };
     } else if (!['Trace','Mask','Repair'].includes(tool) || layer?.Kind === Kind.Image) {
-      drag.current = { id: event.pointerId, points: [drawPoint(at)], tool, additive: event.shiftKey };
+      drag.current = { id: event.pointerId, points: [drawPoint(at)], tool,
+        additive: event.shiftKey || event.ctrlKey || event.metaKey };
     }
-    if (drag.current) event.currentTarget.setPointerCapture(event.pointerId);
+    if (drag.current) canvas.current.setPointerCapture(event.pointerId);
   }
   function updateGesture(event, at = point(event)) {
     const gesture = drag.current;
-    if (!gesture || gesture.id !== event.pointerId) return;
+    if (!gesture || gesture.id !== event.pointerId || gesture.tool === 'Tap') return;
     if (gesture.tool === 'Resize background') {
       const width = clamp(Math.round(project.Width + at.X - gesture.start.X), 1, maxSide);
       const proposed = event.shiftKey ? width * project.Height / project.Width : project.Height + at.Y - gesture.start.Y;
@@ -944,6 +1055,20 @@ function Workshop() {
     if (gesture.tool === 'Resize' || gesture.tool === 'Rotate') {
       const { indices, frame, handle, start } = gesture;
       const moved = Math.hypot(at.X - start.X, at.Y - start.Y) * uiScale >= .5;
+      if(frame.rapid){
+        gesture.next=null;
+        if(moved)try {
+          gesture.context??=openRapid(project,indices);
+          const single={...frame,multiple:false};
+          const [target]=gesture.tool==='Resize'?
+            resizeSelection([single],[0],single,handle,start,at,event.ctrlKey||event.metaKey):
+            rotateSelection([single],[0],single,start,at);
+          gesture.next=writeRapid(gesture.context,{width:target.Width,height:target.Height,
+            x:target.X,y:target.Y,angle:target.Angle}).Layers;
+          setError('');
+        } catch(err){setError(err.message)}
+        return {project:gesture.next?{...project,Layers:gesture.next}:project,selected:indices};
+      }
       gesture.next = !moved ? null : gesture.tool === 'Resize'
         ? resizeSelection(layers, indices, frame, handle, start, at, event.ctrlKey || event.metaKey)
         : rotateSelection(layers, indices, frame, start, at);
@@ -951,6 +1076,10 @@ function Workshop() {
     }
     if (gesture.tool === 'Move') {
       const { source, start, index } = gesture;
+      if (!gesture.moved && Math.hypot(at.X - start.X, at.Y - start.Y) * uiScale < .5) {
+        gesture.next = null;
+        return { project, selected: gesture.indices };
+      }
       const nearest = (value, guides) => {
         if (!snap || event.altKey) return value;
         const position = guides.find(guide => Math.abs(guide - value) < 8 / scale);
@@ -959,22 +1088,30 @@ function Workshop() {
       const dx = nearest(source.X + at.X - start.X, project.Guides.X) - source.X;
       const dy = nearest(source.Y + at.Y - start.Y, project.Guides.Y) - source.Y;
       gesture.next = layers.map((item, i) => gesture.indices.includes(i) ?
-        { ...item, X: clamp(Math.round((item.X + dx) * 10) / 10, -32768, 32768),
-          Y: clamp(Math.round((item.Y + dy) * 10) / 10, -32768, 32768) } : item);
+        { ...item, X: clamp(item.Rapid?item.X+dx:Math.round((item.X + dx) * 10) / 10, -32768, 32768),
+          Y: clamp(item.Rapid?item.Y+dy:Math.round((item.Y + dy) * 10) / 10, -32768, 32768) } : item);
       gesture.moved = dx || dy;
       return { project: { ...project, Layers: gesture.next }, selected: gesture.indices };
     }
-    if (Object.hasOwn(dragShapes, gesture.tool)) {
-      const [start] = gesture.points;
-      const finish = drawPoint(at);
+    const kind = shapeKind(gesture.tool);
+    if (kind !== undefined) {
+      const { start, placement } = gesture;
+      const finish = placement ? placement.toLocal(drawPoint(at)) : drawPoint(at);
       const dx = finish.X - start.X, dy = finish.Y - start.Y;
       const side = Math.min(Math.abs(dx), Math.abs(dy));
       const Width = Math.min(maxSide, event.shiftKey ? side : Math.abs(dx));
       const Height = Math.min(maxSide, event.shiftKey ? side : Math.abs(dy));
-      gesture.next = Width >= 1 && Height >= 1 ? makeLayer(dragShapes[gesture.tool], {
-        X: start.X - (dx < 0 ? Width : 0), Y: start.Y - (dy < 0 ? Height : 0), Width, Height,
-        Color: pen.color, Opacity: pen.opacity, LayerId: activeLayer.Id
+      const box = { X: start.X - (dx < 0 ? Width : 0), Y: start.Y - (dy < 0 ? Height : 0), Width, Height };
+      gesture.bounds = box;
+      gesture.next = Width >= 1 && Height >= 1 ? makeLayer(kind, {
+        ...box, ...placement?.toWorld(box),
+        Color: Object.hasOwn(insertShapes, gesture.tool) ? '#26726D' : pen.color,
+        Opacity: Object.hasOwn(insertShapes, gesture.tool) ? 1 : pen.opacity, LayerId: activeLayer.Id
       }) : null;
+      if (gesture.next && gesture.exitGroup) {
+        rapid.exit();
+        gesture.exitGroup = false;
+      }
       return { project: gesture.next ? { ...project, Layers: [...layers, gesture.next] } : project, selected: -1 };
     }
     const last = gesture.points.at(-1), next = drawPoint(at);
@@ -994,20 +1131,39 @@ function Workshop() {
     drag.current = null;
     setPreview(null);
     if (cancel) return;
+    setCursor(point(event));
+    if (gesture.tool === 'Tap') return gesture.action();
     if (gesture.tool === 'Resize background') {
       if (gesture.next && (project.Width !== gesture.next.Width || project.Height !== gesture.next.Height)) commit(gesture.next);
-    } else if (Object.hasOwn(dragShapes, gesture.tool)) {
-      if (gesture.next) add(gesture.next);
+    } else if (shapeKind(gesture.tool) !== undefined) {
+      if (!gesture.next) return;
+      if (gesture.placement) {
+        if (!rapid.addShape(gesture.next, gesture.bounds)) return;
+      } else add(gesture.next);
+      if (Object.hasOwn(insertShapes, gesture.tool)) setTool('Move');
     } else if (gesture.tool === 'Move') {
       if (gesture.next && gesture.moved) commit({ ...project, Layers: gesture.next }, gesture.index, gesture.indices);
     } else if (['Resize','Rotate','Nodes'].includes(gesture.tool)) {
-      if (gesture.next) commit({ ...project, Layers: gesture.next });
+      if (gesture.next) commit({ ...project, Layers: gesture.next },selected,selection,activeLayer.Id,!!gesture.frame?.rapid);
     } else if (gesture.tool === 'Region') {
+      setTool('Move');
       const [a, b = a] = gesture.points;
-      const touched = layers.flatMap((item, index) => item.Visible &&
-        item.X < Math.max(a.X, b.X) && item.Y < Math.max(a.Y, b.Y) &&
-        item.X + item.Width > Math.min(a.X, b.X) && item.Y + item.Height > Math.min(a.Y, b.Y) ? [index] : []);
-      selectIndices(gesture.additive ? [...new Set([...selection, ...touched])] : touched);
+      const tapped = Math.hypot(b.X - a.X, b.Y - a.Y) * uiScale < 5;
+      if (tapped) {
+        select(objectAt(b), gesture.additive);
+        return;
+      }
+      const touched = new Set(gesture.additive ? selection : []);
+      layers.forEach((item, index) => {
+        if (!item.Visible || !canEditObject(project, item)) return;
+        const box = bounds([item]);
+        if (box.X <= Math.max(a.X, b.X) && box.Y <= Math.max(a.Y, b.Y) &&
+            box.Right >= Math.min(a.X, b.X) && box.Bottom >= Math.min(a.Y, b.Y))
+          for (const member of objectIndices(index)) touched.add(member);
+      });
+      selectIndices([...touched]);
+      setStatus(touched.size ? `Selected ${touched.size} ${touched.size === 1 ? 'object' : 'objects'}.` :
+        'No editable objects in the selection area.');
     } else if (gesture.tool === 'Repair') {
       if (layer.Photo.Repairs.length >= 80) { setError('This image already has 80 repair edits.'); return; }
       const applied = { Mode: repair.mode, Points: gesture.points.map(photoPoint), Source: cloneSource ? [cloneSource] : [],
@@ -1051,26 +1207,129 @@ function Workshop() {
       add(paintedStroke(gesture.points, gesture.tool));
   }
 
+  function cancelCanvasGesture() {
+    const gesture = drag.current;
+    if (!gesture) return;
+    drag.current = null;
+    if (canvas.current?.hasPointerCapture(gesture.id)) canvas.current.releasePointerCapture(gesture.id);
+    setPreview(null);
+    setCursorMode(null);
+  }
+
   const pictureRevision = useRef();
   const importedDrafts = useRef(new Set());
+  const initialDrawingInput = useRef(null);
+  const appliedAdditions = useRef(new Set());
+  const diagnosticReferences = useRef(new Set());
+  const clientFailures = useRef(new Set());
+  const receivePicture = useRef(null);
+  const openDrawingInput = useRef(null);
+  const receiveAppend = useRef(null);
+  const reportAppendRefusal = useRef(null);
+  function appendError(code) { return Error(diagnosticMessage({ code }), { cause: code }); }
+  function addArtwork(packet, fromDialog = false) {
+    const key = active.id + '/' + packet?.id;
+    if (appliedAdditions.current.has(key)) return 'This artwork was already added to ' + filename + '.';
+    if (busy || pending.current) throw appendError('editor_busy');
+    if (drag.current || objectDrag.current || rapid.dragging) throw appendError('gesture_active');
+    if (dialog && !fromDialog && !readOnlyDialogs.has(dialog)) throw appendError('dialog_open');
+    const result = applyPictureAppend(project, activeLayer.Id, packet);
+    appliedAdditions.current.add(key);
+    pictureRevision.current = crypto.randomUUID();
+    rapid.exit();
+    commit(result.project, result.indices.at(-1), result.indices, activeLayer.Id, true);
+    setTool('Move');
+    setPlay(false);
+    setLayerExpanded(activeLayer.Id, true);
+    const message = 'Added ' + result.title + ' to ' + filename + '.';
+    setStatus(message);
+    return message;
+  }
+  function showRequestDetails(diagnostic, message = diagnosticMessage(diagnostic), logging = 'recorded') {
+    if (diagnosticReferences.current.has(diagnostic.reference)) return;
+    diagnosticReferences.current.add(diagnostic.reference);
+    setContextHelp(false);
+    setRequestDetails({ diagnostic, message, logging });
+    if (logging !== 'pending') return;
+    void fetch(canvasServiceOrigin + '/canvas-diagnostics', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'omit',
+      body: JSON.stringify(diagnostic), signal: AbortSignal.timeout(5000)
+    }).then(response => response.ok, () => false).then(recorded => setRequestDetails(current =>
+      current?.diagnostic.reference === diagnostic.reference ? { ...current, logging: recorded ? 'recorded' : 'unavailable' } : current));
+  }
+  function isChatGPTCard() {
+    return window.parent !== window && Boolean(window.openai || app.getHostCapabilities()?.experimental?.['openai/modelContext'] ||
+      /chatgpt/i.test(app.getHostVersion()?.name ?? ''));
+  }
+  function showCardFailure(tool, code, message) {
+    if (!isChatGPTCard()) return setError(message);
+    const key = `${tool}:${code}`;
+    if (clientFailures.current.has(key)) return;
+    clientFailures.current.add(key);
+    showRequestDetails(diagnosticFor(tool, code, cardRevision), message, 'pending');
+  }
   useLayoutEffect(() => {
     pictureRevision.current = crypto.randomUUID();
   }, [active.id, history.current]);
   useLayoutEffect(() => {
-    const createFromChat = (next, title) => flushSync(() => {
+    receiveAppend.current = ({ revision, packet }) => {
+      if (revision !== pictureRevision.current) throw appendError('picture_changed');
+      if (drag.current && !canvas.current?.hasPointerCapture(drag.current.id)) cancelCanvasGesture();
+      return addArtwork(packet);
+    };
+    reportAppendRefusal.current = ({ packet }, error) => {
+      if (!isChatGPTCard()) return;
+      const code = appendRefusalCodes.includes(error.cause) ? error.cause : 'refused';
+      showRequestDetails(diagnosticFor('append_to_picture', code, cardRevision, { reference: packet.id }),
+        error.message, 'delivery');
+    };
+    const showChatPicture = (next, title) => {
       replace(next, title, true);
+      setError('');
+      setRequestDetails(current => current?.diagnostic.code === 'missing_result' ? null : current);
       setStatus('Created ' + title + ' from chat.');
-    });
-    app.ontoolresult = result => {
-      if (result.structuredContent?.revision && result.structuredContent.revision !== cardRevision) {
-        setError('The card version differs from the server. Refresh the app connection and open a fresh card.');
+    };
+    openDrawingInput.current = args => {
+      // A final tool input can outlast a missing result notification on a reopened card.
+      if (importedDrafts.current.size || initialDrawingInput.current ||
+          (!args?.layers?.length && !args?.rapidText)) return;
+      try {
+        runPictureTool('create_picture', args, { create(next, title) {
+          replace(next, title, true);
+          setError('');
+          setRequestDetails(current => current?.diagnostic.code === 'missing_result' ? null : current);
+          setStatus('Opened ' + title + ' from the drawing request.');
+        } });
+        initialDrawingInput.current = drawingInputKey(args);
+      } catch { /* A complete drawing can still arrive in the tool result. */ }
+    };
+    receivePicture.current = result => {
+      const expectsPicture = app.getHostContext()?.toolInfo?.tool?.name === 'create_picture';
+      const diagnostic = diagnosticSchema.safeParse(result?._meta?.['pannrum/requestDiagnostic']);
+      if (diagnostic.success && window.parent !== window) {
+        const text = result.content?.find(item => item.type === 'text')?.text;
+        showRequestDetails(diagnostic.data, text?.split('\nReference ')[0].slice(0, 1200));
         return;
       }
-      const draft = result._meta?.['pannrum/picture'];
-      if (result.isError || typeof draft?.id !== 'string' || importedDrafts.current.has(draft.id)) return;
-      importedDrafts.current.add(draft.id);
-      try { runPictureTool('create_picture', draft.args, { create: createFromChat }); }
-      catch (error) { setError(error.message); }
+      const draft = result?.structuredContent?.picture ?? result?._meta?.['pannrum/picture'];
+      if (result?.isError || typeof draft?.id !== 'string') {
+        if (expectsPicture && !importedDrafts.current.size && (result?.isError || result?.structuredContent && !initialDrawingInput.current)) {
+          const message = result.content?.find(item => item.type === 'text')?.text;
+          const code = result.isError ? 'host_rejected' : 'missing_result';
+          showCardFailure('create_picture', code, result.isError ? message || 'Canvas Workshop could not prepare the drawing.' :
+            'ChatGPT’s result did not include the drawing. Reopen the result to try loading it again.');
+        }
+        return;
+      }
+      if (importedDrafts.current.has(draft.id)) return;
+      try {
+        if (initialDrawingInput.current && initialDrawingInput.current === drawingInputKey(draft.args)) {
+          initialDrawingInput.current = null;
+          setError('');
+        } else runPictureTool('create_picture', draft.args, { create: showChatPicture });
+        importedDrafts.current.add(draft.id);
+      }
+      catch (error) { showCardFailure('create_picture', 'invalid_result', error.message); }
     };
     app.oncalltool = async ({ name, arguments: args = {} }) => {
       try {
@@ -1117,8 +1376,8 @@ function Workshop() {
         }
         const text = runPictureTool(name, args, {
           get picture() { return describePicture(project, pictureRevision.current, selection); },
-          unavailable: busy || !!dialog || !!drag.current,
-          create: createFromChat,
+          unavailable: busy || !!dialog || !!drag.current || rapid.dragging,
+          create: (next, title) => flushSync(() => showChatPicture(next, title)),
           edit: operations => {
             const next = applyPictureEdits(project, operations, activeLayer.Id);
             let selectedLayers = selection, primary = selected;
@@ -1130,7 +1389,7 @@ function Workshop() {
               primary = remap(primary);
             }
             flushSync(() => {
-              commit(next, primary < 0 ? selectedLayers.at(-1) ?? -1 : primary, selectedLayers);
+              commit(next, primary < 0 ? selectedLayers.at(-1) ?? -1 : primary, selectedLayers, activeLayer.Id, true);
               setStatus('Applied chat edits.');
             });
           }
@@ -1142,20 +1401,77 @@ function Workshop() {
     };
   });
   useEffect(() => {
-    if (window.parent === window) return;
+    if (window.parent === window) {
+      let active = true;
+      const openLinkedDrawing = async () => {
+        const hash = window.location.hash;
+        try {
+          const diagnostic = readDiagnosticLink(hash);
+          if (diagnostic) { showRequestDetails(diagnostic); return; }
+          const args = await readDrawingLink(hash);
+          if (active && args && hash === window.location.hash)
+            receivePicture.current({ structuredContent: { picture: { id: hash, args } } });
+        } catch {
+          if (active && hash === window.location.hash) setError('This Canvas Workshop drawing link could not be opened.');
+        }
+      };
+      window.addEventListener('hashchange', openLinkedDrawing);
+      openLinkedDrawing();
+      return () => { active = false; window.removeEventListener('hashchange', openLinkedDrawing); };
+    }
     app.onlisttools = () => ({ tools: pictureTools });
+    app.ontoolinput = ({ arguments: args }) => openDrawingInput.current(args);
+    app.ontoolresult = result => receivePicture.current(result);
+    let drawingTimer;
+    const readChatResult = event => {
+      const updates = event?.detail?.globals;
+      const metadata = updates?.toolResponseMetadata ?? window.openai?.toolResponseMetadata;
+      const output = updates?.toolOutput ?? window.openai?.toolOutput;
+      const result = metadata?.mcp_tool_result ?? metadata?.call_tool_result;
+      if (result?.isError || result?.structuredContent?.picture || result?._meta?.['pannrum/picture'] || result?._meta?.['pannrum/requestDiagnostic'])
+        receivePicture.current(result);
+      else if (output?.picture || metadata?.['pannrum/picture'] || metadata?.['pannrum/requestDiagnostic'])
+        receivePicture.current({ structuredContent: output, _meta: metadata });
+      else {
+        openDrawingInput.current(updates?.toolInput ?? window.openai?.toolInput);
+        if (result) receivePicture.current(result);
+      }
+    };
     const onHost = context => {
+      setHostContext(context);
+      if (context?.toolInfo?.tool?.name === 'create_picture' && !importedDrafts.current.size) {
+        setStatus(value => value === emptyStatus ? 'Opening the drawing from chat…' : value);
+        if (isChatGPTCard() && !drawingTimer) drawingTimer = window.setTimeout(() => {
+          if (!importedDrafts.current.size && !initialDrawingInput.current && !diagnosticReferences.current.size)
+            showCardFailure('create_picture', 'missing_result', 'ChatGPT has not delivered the drawing data to Canvas Workshop.');
+        }, 10000);
+      }
       setMode(context?.displayMode === 'fullscreen' ? 'fullscreen' : 'inline');
       setCanFullscreen(context?.availableDisplayModes?.includes('fullscreen') ?? false);
       const dimensions = context?.containerDimensions;
       const height = dimensions?.height ?? dimensions?.maxHeight;
+      const bottom = context?.safeAreaInsets?.bottom;
+      const hasBottomInset = Number.isFinite(bottom) && bottom > 0;
+      root.current?.toggleAttribute('data-host-bottom-inset', hasBottomInset);
+      root.current?.style.setProperty('--host-bottom-inset', hasBottomInset ? `${bottom}px` : '0px');
       root.current?.style.setProperty('--host-height', height ? height + 'px' : '100vh');
       root.current?.style.setProperty('--inline-height', height ? height + 'px' : '1000px');
     };
     app.onhostcontextchanged = () => onHost(app.getHostContext());
-    app.connect().then(() => { onHost(app.getHostContext()); setConnected(true); })
-      .catch(() => setStatus('The editor is available. Its host connection could not be established.'));
-    return () => { app.close().catch(() => {}); };
+    window.addEventListener('openai:set_globals', readChatResult);
+    window.addEventListener('pageshow', readChatResult);
+    readChatResult();
+    app.connect().then(() => { onHost(app.getHostContext()); readChatResult(); setConnected(true); })
+      .catch(() => {
+        if (isChatGPTCard()) showCardFailure('open_canvas_workshop', 'connection_failed', 'Canvas Workshop could not connect to ChatGPT.');
+        else setStatus('The editor is available. Its host connection could not be established.');
+      });
+    return () => {
+      window.clearTimeout(drawingTimer);
+      window.removeEventListener('openai:set_globals', readChatResult);
+      window.removeEventListener('pageshow', readChatResult);
+      app.close().catch(() => {});
+    };
   }, []);
   useEffect(() => {
     if (!connected || app.getHostVersion()?.name !== 'Pannrum' || !app.getHostCapabilities()?.updateModelContext) return;
@@ -1165,12 +1481,29 @@ function Workshop() {
         layerCount: layers.length, selectedType: layer ? kindNames[layer.Kind] : null }) }] }).catch(() => {});
   }, [connected, project.Width, project.Height, layers.length, layer?.Kind]);
   useEffect(() => {
+    if (!connected || app.getHostVersion()?.name === 'Pannrum' ||
+        !app.getHostCapabilities()?.experimental?.['openai/modelContext']) return;
+    return listenForArtwork({ online: setAppendAddress, receive: delivery => receiveAppend.current(delivery),
+      onRefused: (delivery, error) => reportAppendRefusal.current(delivery, error) });
+  }, [connected]);
+  useEffect(() => {
+    const blur = () => { cancelCanvasGesture(); objectDrag.current = null; };
+    const visibility = () => { if (document.hidden) blur(); };
+    window.addEventListener('blur', blur);
+    document.addEventListener('visibilitychange', visibility);
+    return () => {
+      window.removeEventListener('blur', blur);
+      document.removeEventListener('visibilitychange', visibility);
+    };
+  }, []);
+  useEffect(() => {
     if (!connected || !app.getHostCapabilities()?.experimental?.['openai/modelContext']) return;
     app.updateModelContext({ content: [{ type: 'text', annotations: { audience: ['assistant'] }, text:
-      `Canvas Workshop is open ${mode === 'fullscreen' ? 'in full screen' : 'inline'}. ` +
-      'For drawing requests in this canvas, use Pannrum create_picture to compose editable shapes and text. Use image generation when explicitly requested.'
+      JSON.stringify({ app: 'canvas-workshop',
+        ...(appendAddress && { destination: appendAddress + '.' + pictureRevision.current }), width: project.Width,
+        height: project.Height, mode, instruction: 'For additions to this picture use append_to_picture with this destination. For a new picture use create_picture.' })
     }] }).catch(() => {});
-  }, [connected, mode]);
+  }, [connected, mode, appendAddress, active.id, history.current]);
   useEffect(() => {
     if (!connected || mode === 'fullscreen') return;
     const observer = new ResizeObserver(() => {
@@ -1198,13 +1531,14 @@ function Workshop() {
     return () => cancelAnimationFrame(frame);
   }, [play]);
   useLayoutEffect(() => {
-    const source = preview?.project ?? project;
+    const source = rapid.preview ?? preview?.project ?? project;
     const edited = effectPreview && selected >= 0 ? { ...source,
       Layers: source.Layers.map((item, index) => index === selected ? { ...item, Effects: [...item.Effects, effectPreview] } : item) } : source;
     paint(canvas.current.getContext('2d'), edited, images, {
-      selected: play ? -1 : (preview?.selected ?? (tool === 'Move' || tool === 'Nodes' ? selection : -1)),
+      selected: play || rapid.active ? -1 : (preview?.selected ??
+        (['Move', 'Nodes', 'Region', 'SelectMultiple'].includes(tool) ? selection : -1)),
       scale: canvas.current.width / layoutWidth, scaleY: canvas.current.height / layoutHeight, uiScale,
-      transformHandles: tool === 'Move' && !play,
+      transformHandles: tool === 'Move' && !play, largeHandles,
       trace: preview?.trace, region: preview?.region, origin, nodes: tool === 'Nodes', backgroundHandle: backgroundHandles,
       grid: grid ? gridSize : 0, guides: showGuides, time: play ? time : undefined,
       brush: tool === 'Repair' && layer ? { pointer: cursor, radius: Math.max(1, repair.radius * Math.min(layer.Width, layer.Height)),
@@ -1213,7 +1547,7 @@ function Workshop() {
           Y: layer.Photo.FlipVertical ? 1 - cloneSource.Y : cloneSource.Y
         }) : null } : null
     });
-  }, [project, images, preview, uiScale, pixelRatio, selected, selection, tool, cssWidth, cssHeight,
+  }, [project, images, preview, rapid.active,rapid.preview, uiScale, pixelRatio, selected, selection, tool, cssWidth, cssHeight, largeHandles,
     layoutWidth, layoutHeight, origin.X, origin.Y, grid, gridSize, showGuides, play, time, effectPreview, layer, cloneSource,
     repair.mode, repair.radius, backgroundHandles, tool === 'Repair' ? cursor : null]);
   useEffect(() => {
@@ -1254,6 +1588,20 @@ function Workshop() {
 
   function keyboard(event) {
     if (event.defaultPrevented) return;
+    if (requestDetails && !dialog) {
+      if (event.key === 'Escape') setRequestDetails(null);
+      return;
+    }
+    if(rapid.active&&!dialog&&!busy){
+      if(event.key==='Escape'){
+        if(event.target.tagName==='INPUT')return;
+        event.preventDefault();
+        if (drawingShape) { cancelCanvasGesture(); setTool('Move'); }
+        else rapid.escape();
+        return;
+      }
+      if(!event.ctrlKey&&!event.metaKey&&(event.key==='Delete'||event.key.startsWith('Arrow')))return;
+    }
     if (!dialog && (event.ctrlKey || event.metaKey) && event.key === 'F1') {
       event.preventDefault();
       setRibbonCollapsed(value => !value);
@@ -1261,7 +1609,8 @@ function Workshop() {
     }
     if (event.key === 'Escape') {
       if (!busy && dialog) setDialog('');
-      if (drag.current) { drag.current = null; setPreview(null); }
+      touch.reset();
+      cancelCanvasGesture();
       setTool('Move');
       setEffectPreview(null);
     }
@@ -1301,32 +1650,42 @@ function Workshop() {
     }
     const key = event.key.toLowerCase();
     const actions = { z: () => travel(event.shiftKey ? 'after' : 'before'), y: () => travel('after'),
-      n: () => beginDialog('New canvas'), o: requestProjectOpen, s: () => beginDialog('Save project'),
+      n: () => beginDialog('New canvas'), o: canBrowse ? requestProjectOpen : undefined,
+      s: () => workspaceFiles ? beginDialog('Save project') : run(() => saveProject(filename, true)),
       a: () => selectIndices(layers.map((_, index) => index)), c: () => copy(), x: () => copy(true), v: () => paste(),
       d: duplicate, g: () => groupSelection(event.shiftKey), arrowup: () => reorder(1), arrowdown: () => reorder(-1),
       '0': () => setZoom(1), '+': () => stepZoom(10), '=': () => stepZoom(10), '-': () => stepZoom(-10) };
     if (actions[key]) { event.preventDefault(); actions[key](); }
   }
   function groupSelection(clear = false) {
-    if (!clear && selection.length < 2) return;
+    if(selection.some(i=>layers[i]?.Rapid)){
+      if(clear&&rapid.selectedGroup)rapid.ungroup();
+      else setError('Select one complete Rapid Group to ungroup, or use Create Rapid Group to nest the selection.');
+      return;
+    }
+    if (!clear && (selection.length < 2 || rapid.wholeGroup)) return;
+    const regroup = ({ PausedRapid, ...item }, Group) => ({ ...item, Group });
     if (clear) {
       const groups = new Set(selection.map(index => layers[index].Group).filter(Boolean));
       if (!groups.size) return;
       const indices = layers.flatMap((item, index) => groups.has(item.Group) || selection.includes(index) ? [index] : []);
       commit({ ...project, Layers: layers.map(item => groups.has(item.Group) && canEditObject(project, item) ?
-        { ...item, Group: null } : item) }, selected, indices);
+        regroup(item, null) : item) }, selected, indices);
       return;
     }
     const id = crypto.randomUUID();
-    editSelection(item => ({ ...item, Group: id }));
+    editSelection(item => regroup(item, id));
+    setTool('Move');
+    openPanel('Properties', true);
   }
   function setEditorTool(name) {
     setTool(name);
     setEffectPreview(null);
-    setStatus(({ Move: 'Drag a layer to move it.', Pan: 'Drag to pan the workspace.', Nodes: 'Drag a node to move it, click to add one, or Alt-click to remove one.',
+    setStatus(({ Move: 'Drag blank space to select objects, or drag an object to move the selection.', Pan: 'Drag to pan the workspace.', Nodes: 'Drag a node to move it, click to add one, or Alt-click to remove one.',
       Mask: 'Draw the mask on the selected image.', Repair: 'Paint the affected area. For clone, click the source first.',
       Sample: 'Click the canvas to sample a colour.',
-      Region: 'Drag a region to select objects. Hold Shift to add to the selection.' })[name] || 'Drag on the canvas to draw.');
+      Region: 'Drag across objects to select them.',
+      SelectMultiple: 'Tap objects to add or remove them from the selection.' })[name] || 'Drag on the canvas to draw.');
   }
   function stepZoom(amount) {
     const percent = Math.round(scale * 100);
@@ -1362,8 +1721,8 @@ function Workshop() {
   const inspect = (label, icon, section, unavailable = needsLayer, field) => command(label, icon, () => showInspector(section, field), unavailable);
   const dialogCommand = (label, icon, dialogName = label) => command(label, icon, () => beginDialog(dialogName));
   const gallery = (title, icon, unavailable = needsLayer) => command(title, icon, () => showCatalog('preset', title, icon), unavailable);
-  const template = (title, categories) => command(title, 'templates', () => showCatalog('examples', title, null, categories));
-  const artwork = title => command(title, 'gallery', () => showCatalog('artwork', title), layerLimit);
+  const template = (title, icon, categories) => command(title, icon, () => showCatalog('examples', title, null, categories));
+  const artwork = (title, icon) => command(title, icon, () => showCatalog('artwork', title), layerLimit);
   const maskCommand = (label, icon, action) => command(label, icon, () => {
     setMask(value => ({ ...value, action })); setEditorTool('Mask'); showInspector('masks', 'Mask shape');
   }, needsImage);
@@ -1374,84 +1733,91 @@ function Workshop() {
   const textCommand = command('Insert text', 'text', () => {
     addKind(Kind.Text); showInspector('typography');
   }, layerLimit);
-  const shapes = kinds.map(kind => command('Insert ' + kindNames[kind].toLowerCase(), 'shape', () => addKind(kind), layerLimit));
-  const artworkCommands = [artwork('Designer Clip Art'), artwork('PhotoDraw Content')];
-  const backgroundCommand = dialogCommand('Format Background', 'fill', 'Background and guides');
-  const previewCommand = command('Preview in Browser', 'web', () => previewOutput('web'));
-  const rotateCommand = (label, angle) => command(label, 'rotate', () => commit({ ...project, Layers: rotateLayers(layers, selection, angle) }), needsLayer);
-  const mirrorCommand = (label, axis) => command(label, 'flip', () => editSelection(item => ({
+  const shapes = shapeKinds.map(kind => {
+    const shape = kindNames[kind].toLowerCase();
+    return command('Insert ' + shape, shape, () => setEditorTool('Insert ' + kindNames[kind]), layerLimit);
+  });
+  const artworkCommands = [artwork('Designer Clip Art', 'clipArt'), artwork('PhotoDraw Content', 'artworkLibrary')];
+  const backgroundCommand = dialogCommand('Format Background', 'background', 'Background and guides');
+  const previewCommand = command('Preview in Browser', 'webPreview', () => previewOutput('web'));
+  const rotateCommand = (label, angle) => command(label, angle > 0 ? 'rotateRight' : 'rotateLeft', () => rapid.selectedGroup?
+    rapid.transform({angle:(rapid.selectedGroup.Angle+angle)%360}):commit({ ...project, Layers: rotateLayers(layers, selection, angle) }), needsLayer);
+  const mirrorCommand = (label, axis) => command(label, axis === 'FlipX' ? 'flip' : 'flipVertical', () => editSelection(item => ({
     ...item, Transform: { ...item.Transform, [axis]: !item.Transform[axis] }
   })), needsLayer);
   const animation = command('Animated GIF', 'motion', () => openExport('gif'));
   const ribbonGroups = [
     { id: 'text', label: 'Text', actions: [
-      textCommand, inspect('Format Text', 'edit', 'typography', needsText), inspect('Bend Text', 'bend', 'typography', needsText, 'Text bend (°)'),
-      gallery('3-D Text', 'depth', needsText), gallery('Designer Text', 'effects', needsText)
+      textCommand, inspect('Format Text', 'formatText', 'typography', needsText), inspect('Bend Text', 'bend', 'typography', needsText, 'Text bend (°)'),
+      gallery('3-D Text', 'text3D', needsText), gallery('Designer Text', 'designerText', needsText)
     ] },
     { id: 'crop', label: 'Crop & size', actions: [
-      maskCommand('Cut Out', 'cut', 'cutout'), maskCommand('Crop by Shape', 'crop', 'keep'), maskCommand('Erase by Shape', 'erase', 'erase'),
-      dialogCommand('Canvas size and crop', 'resize'), inspect('Rotate', 'rotate', 'opacity', needsLayer, 'Angle (°)'), inspect('Flip', 'flip', 'transform')
+      maskCommand('Cut Out', 'cut', 'cutout'), maskCommand('Crop by Shape', 'crop', 'keep'), maskCommand('Erase by Shape', 'eraseShape', 'erase'),
+      dialogCommand('Canvas size and crop', 'canvasSize'), inspect('Rotate', 'rotate', 'opacity', needsLayer, 'Angle (°)'), inspect('Flip', 'flipAxes', 'transform')
     ] },
     { id: 'templates', label: 'Templates', actions: [
-      template('Web Graphics', ['Web', 'Animation']), template('Theme Graphics', ['Business', 'Illustration']),
-      template('Business Graphics', ['Business']), template('Cards', ['Cards']), ...artworkCommands
+      template('Web Graphics', 'webGraphics', ['Web', 'Animation']), template('Theme Graphics', 'themeGraphics', ['Business', 'Illustration']),
+      template('Business Graphics', 'businessGraphics', ['Business']), template('Cards', 'cards', ['Cards']), ...artworkCommands
     ] },
     { id: 'draw', label: 'Draw & paint', actions: [
-      gallery('Photo Stamps', 'stamps', ''), gallery('Artistic Brushes', 'brush', '')
+      gallery('Photo Stamps', 'stamps', ''), gallery('Artistic Brushes', 'draw', '')
     ] },
     { id: 'fill', label: 'Fill', actions: [
       command('Solid Color', 'fill', () => { setSolidPalette(true); beginDialog('Palette'); }, needsFill), gallery('Color Scheme', 'palette', needsFill),
-      command('Picture', 'retouch', () => fillInput.current.click(), needsFill), gallery('Texture', 'texture', needsFill),
-      gallery('Theme Texture', 'templates', needsFill), gallery('Artistic Fill', 'brush', needsFill),
-      gallery('Designer Gradient', 'effects', needsFill), inspect('Two-Color Gradient', 'gradient', 'appearance', needsFill, 'Second colour')
+      command('Picture', 'pictureFill', () => fillInput.current.click(), needsFill), gallery('Texture', 'texture', needsFill),
+      gallery('Theme Texture', 'themeTexture', needsFill), gallery('Artistic Fill', 'artisticFill', needsFill),
+      gallery('Designer Gradient', 'designerGradient', needsFill), inspect('Two-Color Gradient', 'gradient', 'appearance', needsFill, 'Second colour')
     ] },
     { id: 'edge', label: 'Edge', actions: [
-      gallery('Plain Edge', 'outline'), gallery('Artistic Edges', 'brush'), gallery('Picture Edges', 'retouch'),
-      gallery('Theme Brushes', 'templates'), inspect('Soft Edges', 'feather', 'soft-edge'), gallery('Designer Edges', 'effects')
+      gallery('Plain Edge', 'outline'), gallery('Artistic Edges', 'artisticEdge'), gallery('Picture Edges', 'pictureEdge'),
+      gallery('Theme Brushes', 'themeBrush'), inspect('Soft Edges', 'feather', 'soft-edge'), gallery('Designer Edges', 'designerEdge')
     ] },
     { id: 'retouch', label: 'Retouch', actions: [
       inspect('Brightness and Contrast', 'brightness', 'photo', needsImage, 'Brightness (%)'),
       inspect('Correct Tint', 'tint', 'photo', needsImage, 'Tint'), inspect('Blur and Sharpen', 'blur', 'photo', needsImage, 'Blur / sharpen'),
-      repairCommand('Fix Red Eye', 'eye', 'red-eye'), repairCommand('Remove Dust', 'dust', 'dust'),
-      repairCommand('Remove Scratch', 'scratch', 'scratch'), repairCommand('Clone', 'clone', 'clone'),
-      repairCommand('Smudge', 'smudge', 'smudge'), repairCommand('Erase with Brush', 'erase', 'erase')
+      repairCommand('Fix Red Eye', 'redEye', 'red-eye'), repairCommand('Remove Dust', 'dust', 'dust'),
+      repairCommand('Remove Scratch', 'scratch', 'scratch'), repairCommand('Clone', 'cloneBrush', 'clone'),
+      repairCommand('Smudge', 'smudge', 'smudge'), repairCommand('Erase with Brush', 'eraseBrush', 'erase')
     ] },
     { id: 'effects', label: 'Effects', actions: [
       inspect('Shadow', 'shadow', 'shadow'), inspect('Transparency', 'opacity', 'opacity', needsLayer, 'Opacity (%)'),
-      inspect('Fade Out', 'gradient', 'shadow', needsLayer, 'Fade out'), inspect('Color Effects', 'palette', 'photo', needsImage),
-      dialogCommand('Plug-ins', 'settings', 'Effect Presets'), gallery('Distort', 'curve'), gallery('3-D', 'depth'), gallery('Designer Effects', 'effects')
+      inspect('Fade Out', 'fadeOut', 'shadow', needsLayer, 'Fade out'), inspect('Color Effects', 'colorEffects', 'photo', needsImage),
+      dialogCommand('Plug-ins', 'plug', 'Effect Presets'), gallery('Distort', 'distort'), gallery('3-D', 'depth'), gallery('Designer Effects', 'effects')
     ] },
     { id: 'web', label: 'Web effects', actions: [
-      effectCommand('Glow', 'brightness', 'Glow'), gallery('Emboss and Embed', 'depth'), effectCommand('Highlight', 'effects', 'Highlight'),
+      effectCommand('Glow', 'glow', 'Glow'), gallery('Emboss and Embed', 'emboss'), effectCommand('Highlight', 'highlight', 'Highlight'),
       gallery('Styles', 'gallery'), backgroundCommand, inspect('Hyperlink', 'link', 'web', needsLayer, 'Link'),
-      inspect('Rollover', 'pointer', 'web', needsLayer, 'Rollover'), animation
+      inspect('Rollover', 'rollover', 'web', needsLayer, 'Rollover'), animation
     ] },
     { id: 'output', label: 'Output', actions: [
-      dialogCommand('Save for Use In', 'save'), command('Save as Web Page', 'web', () => openExport('html')),
+      dialogCommand('Save for Use In', 'saveForUse'), command('Save as Web Page', 'exportWeb', () => openExport('html')),
       dialogCommand('Batch Save', 'batch'), previewCommand, dialogCommand('Print Reprints', 'print', 'Print layout')
     ] }
   ];
   const ribbon = Object.fromEntries(ribbonGroups.map(group => [group.id, group.actions]));
-  const openFile = command('Open file', 'open', requestProjectOpen);
-  const save = command('Save project', 'save', () => filename === 'untitled' ? beginDialog('Save project') : run(() => saveProject(filename)));
+  const openFile = canBrowse ? command('Open file', 'open', requestProjectOpen)
+    : command('Upload file', 'open', () => openInput.current.click());
+  const downloadProject = command('Download project', 'downloadProject', () => run(() => saveProject(filename, true)));
+  const save = workspaceFiles ? command('Save project', 'save', () => filename === 'untitled' ? beginDialog('Save project') : run(() => saveProject(filename)))
+    : downloadProject;
   const exportImageCommand = dialogCommand('Export image', 'output');
-  const visual = (label, mode) => command(label, 'gallery', () => showCatalog(mode, label), mode === 'insert' ? layerLimit : '');
-  const allPictures = mode => dialogCommand(mode, 'window');
-  const replaceImage = command('Replace', 'retouch', () => replaceInput.current.click(), needsImage);
+  const visual = (label, mode) => command(label, mode === 'insert' ? 'visualInsert' : 'visualOpen',
+    () => showCatalog(mode, label), mode === 'insert' ? layerLimit : '');
+  const replaceImage = command('Replace', 'replaceImage', () => replaceInput.current.click(), needsImage);
   const copyFormatting = () => {
     copiedFormat.current = { Appearance: layer.Appearance, Color: layer.Color, Effects: layer.Effects,
       Typography: layer.Typography, FontSize: layer.FontSize };
   };
-  const copyFormat = command('Copy Format', 'clone', () => {
+  const copyFormat = command('Copy Format', 'copyFormat', () => {
     copyFormatting();
     setStatus('Copied layer formatting.');
   }, needsLayer);
-  const formatPainter = command('Format Painter', 'brush', () => {
+  const formatPainter = command('Format Painter', 'formatPainter', () => {
     copyFormatting();
     setEditorTool('Format Painter');
     setStatus('Click the layer that should receive the formatting.');
   }, needsLayer);
-  const applyFormat = command('Apply Copied Format', 'brush', () => editSelection(item => parseLayer({
+  const applyFormat = command('Apply Copied Format', 'applyFormat', () => editSelection(item => parseLayer({
     ...item, ...copiedFormat.current
   })), needsLayer || (copiedFormat.current ? '' : 'Copy an object’s formatting first.'));
   const digitalCamera = command('Digital Camera', 'camera', () => captureInput.current.click());
@@ -1464,78 +1830,85 @@ function Workshop() {
     setContextHelp(true);
     setStatus('Choose a control for its description. Escape cancels.');
   });
-  const canvasTool = name => command(name, canvasToolIcons[name], () => setEditorTool(name),
+  const canvasTool = name => command(name === 'Move' ? 'Select' : name === 'Region' ? 'Select area' : name,
+    canvasToolIcons[name], () => setEditorTool(name),
     name === 'Nodes' && layer?.Kind !== Kind.Stroke ? 'Select a drawing layer first.' : '');
+  const selectionTools = [
+    { ...canvasTool('Move'), pressed: tool === 'Move' },
+    { ...command('Select area', 'region', () => setEditorTool('Region')), pressed: tool === 'Region', directTouch: true },
+    { ...command('Select multiple', 'selectMultiple', () => setEditorTool('SelectMultiple')), pressed: tool === 'SelectMultiple', directTouch: true }
+  ];
   const commandCatalog = [
     ['File', [
-      dialogCommand('New canvas', 'file'), template('New from Template'), openFile, visual('Visual Open', 'open'),
-      command('Open from Web', 'web', () => { setPageImages([]); setSourceUrl(''); beginDialog('Open from Web'); }),
+      dialogCommand('New canvas', 'newCanvas'), template('New from Template', 'templates'), openFile, visual('Visual Open', 'open'),
+      command('Open from Web', 'openWeb', () => { setPageImages([]); setSourceUrl(''); beginDialog('Open from Web'); }),
       digitalCamera,
-      save, dialogCommand('Save As', 'save'),
-      command('Save Selection', 'output', () => openExport('png', true), needsLayer),
+      save, dialogCommand('Save As', 'saveAs'),
+      command('Save Selection', 'saveSelection', () => openExport('png', true), needsLayer),
       exportImageCommand, ribbon.output[0], ribbon.output[1], ribbon.output[2],
-      command('Export open projects', 'batch', () => batchExport(documents)),
-      command('Export selected files', 'batch', () => batchInput.current.click()), command('Export a folder', 'batch', () => folderInput.current.click()),
-      printLayout, dialogCommand('Picture properties', 'info'),
-      command('Paste project data', 'file', () => { setTransferInput(''); beginDialog('Paste project data'); }),
+      command('Export open projects', 'exportOpen', () => batchExport(documents)),
+      command('Export selected files', 'exportFiles', () => batchInput.current.click()),
+      command('Export a folder', 'exportFolder', () => folderInput.current.click()),
+      printLayout, dialogCommand('Picture properties', 'pictureProperties'),
+      command('Paste project data', 'pasteProject', () => { setTransferInput(''); beginDialog('Paste project data'); }),
       command('Close picture', 'close', () => active.saved === project ? closeDocument() : beginDialog('Close picture'))
     ]],
     ['Edit', [
       command('Undo edit', 'undo', () => travel('before'), history.before.length ? '' : 'There are no earlier edits.'),
       command('Redo edit', 'redo', () => travel('after'), history.after.length ? '' : 'There are no later edits.'),
       copyLayers, cutLayers, pasteLayers,
-      command('Paste as a bitmap', 'retouch', pasteRendered, layerBlocked ?
+      command('Paste as a bitmap', 'pasteBitmap', pasteRendered, layerBlocked ?
         'Select a visible, unlocked layer.' : clipboard.current.length ? '' : 'Copy an object first.'),
-      command('Paste as New Picture', 'file', () => {
+      command('Paste as New Picture', 'pastePicture', () => {
         const source = clipboard.current;
         run(() => replace(selectionProject({ ...project, Layers: source }, source.map((_, index) => index)), 'pasted-picture'));
       }, clipboard.current.length ? '' : 'Copy an object first.'),
       command('Duplicate', 'clone', duplicate, needsLayer), command('Delete Selection', 'delete', removeLayer, needsLayer),
-      command('Rasterize selection as copy', 'retouch', flatten, needsLayer),
-      command('Select all', 'pointer', () => selectIndices(layers.map((_, index) => index))),
-      command('Select in background', 'crop', () => selectIndices(layers.flatMap((item, index) => item.X < project.Width && item.Y < project.Height &&
+      command('Rasterize selection as copy', 'rasterize', flatten, needsLayer),
+      command('Select all', 'selectAll', () => selectIndices(layers.map((_, index) => index))),
+      command('Select in background', 'selectBackground', () => selectIndices(layers.flatMap((item, index) => item.X < project.Width && item.Y < project.Height &&
         item.X + item.Width > 0 && item.Y + item.Height > 0 ? [index] : []))),
-      command('Select none', 'close', () => select(-1)), dialogCommand('Command history', 'rotate', 'History')
+      command('Select none', 'deselect', () => select(-1)), dialogCommand('Command history', 'history', 'History')
     ]],
     ['View', [
-      command('Fit background', 'resize', () => { setScratch(false); setZoom(null); }),
-      command('Fit all content', 'resize', () => zoomTo(false)), command('Fit selection', 'resize', () => zoomTo(true), needsLayer),
-      command('Fit picture to background', 'resize', () => run(() => commit(parseProject(fitPicture(project)))),
+      command('Fit background', 'fitBackground', () => { setScratch(false); setZoom(null); }),
+      command('Fit all content', 'fitContent', () => zoomTo(false)), command('Fit selection', 'fitSelection', () => zoomTo(true), needsLayer),
+      command('Fit picture to background', 'fitPicture', () => run(() => commit(parseProject(fitPicture(project)))),
         hasLockedObjects ? 'Unlock the layers before resizing all objects.' : ''),
-      command('Fit background to selection', 'crop', () => fitContent(true), needsLayer),
-      command(backgroundHandles ? 'Hide Background Handles' : 'Show Background Handles', 'resize', () => {
+      command('Fit background to selection', 'fitToSelection', () => fitContent(true), needsLayer),
+      command(backgroundHandles ? 'Hide Background Handles' : 'Show Background Handles', 'backgroundHandles', () => {
         setBackgroundHandles(value => !value);
         if (!backgroundHandles) { setScratch(true); setEditorTool('Move'); }
       }),
-      command('Pan and Zoom', 'search', () => { setNavigator(value => !value); setScratch(true); setEditorTool('Pan'); }),
-      command(scratch ? 'Hide scratch area' : 'Show scratch area', 'crop', () => setScratch(value => !value)),
-      command(rulers ? 'Hide rulers' : 'Show rulers', 'resize', () => setRulers(value => !value)),
-      command(layersVisible ? 'Hide Layers' : 'Show Layers', 'gallery', () => openPanel('Layers', !layersVisible)),
-      command(propertiesVisible ? 'Hide properties' : 'Show properties', 'settings', () => openPanel('Properties', !propertiesVisible)),
-      command(snap ? 'Disable Snap to Grid' : 'Enable Snap to Grid', 'texture', () => setSnap(value => !value)),
-      command(play ? 'Pause animation' : 'Play animation', 'motion', () => setPlay(value => !value)),
-      dialogCommand('Background and guides', 'settings'), dialogCommand('Ribbon settings', 'settings'),
+      command('Pan and Zoom', 'panZoom', () => { setNavigator(value => !value); setScratch(true); setEditorTool('Pan'); }),
+      command(scratch ? 'Hide scratch area' : 'Show scratch area', 'scratchArea', () => setScratch(value => !value)),
+      command(rulers ? 'Hide rulers' : 'Show rulers', 'ruler', () => setRulers(value => !value)),
+      command(layersVisible ? 'Hide Layers' : 'Show Layers', 'layers', () => openPanel('Layers', !layersVisible)),
+      command(propertiesVisible ? 'Hide properties' : 'Show properties', 'properties', () => openPanel('Properties', !propertiesVisible)),
+      command(snap ? 'Disable Snap to Grid' : 'Enable Snap to Grid', 'snapGrid', () => setSnap(value => !value)),
+      command(play ? 'Pause animation' : 'Play animation', play ? 'pause' : 'play', () => setPlay(value => !value)),
+      dialogCommand('Background and guides', 'guides'), dialogCommand('Ribbon settings', 'ribbonSettings'),
       dialogCommand('Preferences', 'settings')
     ]],
-    ['Insert', [textCommand, command('From File', 'open', () => photoInput.current.click(), layerLimit), visual('Visual Insert', 'insert'),
+    ['Insert', [textCommand, command('From File', 'addPhoto', () => photoInput.current.click(), layerLimit), visual('Visual Insert', 'insert'),
       ...artworkCommands, ...shapes, ribbon.web[5]]],
     ['Format', [...ribbon.text.slice(1), ...ribbon.fill, ...ribbon.edge, ribbon.web[3], backgroundCommand, formatPainter, copyFormat, applyFormat]],
-    ['Effects', [...ribbon.effects, ...ribbon.web, inspect('Effects stack', 'effects', 'effects')]],
+    ['Effects', [...ribbon.effects, ...ribbon.web, inspect('Effects stack', 'effectStack', 'effects')]],
     ['Arrange', [
-      command('Group selection', 'clone', () => groupSelection(), selection.length < 2 ? 'Select at least two objects.' : ''),
-      command('Ungroup selection', 'shape', () => groupSelection(true), needsLayer), inspect('Transform Object', 'resize', 'transform'),
-      command('Bring to front', 'outline', () => reorder(2), needsLayer), command('Send to back', 'outline', () => reorder(-2), needsLayer),
-      command('Raise object', 'outline', () => reorder(1), needsLayer), command('Lower object', 'outline', () => reorder(-1), needsLayer),
+      command('Group selection', 'group', () => groupSelection(), selection.length < 2 ? 'Select at least two objects.' : ''),
+      command('Ungroup selection', 'ungroup', () => groupSelection(true), needsLayer), inspect('Transform Object', 'resize', 'transform'),
+      command('Bring to front', 'bringFront', () => reorder(2), needsLayer), command('Send to back', 'sendBack', () => reorder(-2), needsLayer),
+      command('Raise object', 'raise', () => reorder(1), needsLayer), command('Lower object', 'lower', () => reorder(-1), needsLayer),
       rotateCommand('Rotate 90° right', 90), rotateCommand('Rotate 90° left', -90),
       mirrorCommand('Flip horizontal', 'FlipX'), mirrorCommand('Flip vertical', 'FlipY'),
-      ...['Left','Center','Right','Top','Middle','Bottom'].map(operation => command('Align ' + operation.toLowerCase(), 'settings',
+      ...['Left','Center','Right','Top','Middle','Bottom'].map(operation => command('Align ' + operation.toLowerCase(), 'object' + operation,
         () => commit({ ...project, Layers: arrangeLayers(project, selection, operation, relative) }), needsLayer))
     ]],
-    ['Window', [allPictures('Tile pictures'), allPictures('Cascade pictures'), dialogCommand('Find open pictures', 'search'),
+    ['Window', [dialogCommand('Tile pictures', 'tileWindows'), dialogCommand('Cascade pictures', 'cascadeWindows'), dialogCommand('Find open pictures', 'search'),
       ...documents.map(item => command(item.name, 'window', () => activate(item.id)))]],
-    ['Help', [command('Contents and Index', 'help', () => { setHelpText(''); beginDialog('Contents and Index'); }), contextHelpCommand,
-      dialogCommand('Tutorial', 'gallery'),
-      dialogCommand('Keyboard Shortcuts', 'help', 'Shortcuts'), dialogCommand('Format support', 'info'), dialogCommand('About Canvas Workshop', 'info')]]
+    ['Help', [command('Contents and Index', 'helpContents', () => { setHelpText(''); beginDialog('Contents and Index'); }), contextHelpCommand,
+      dialogCommand('Tutorial', 'tutorial'),
+      dialogCommand('Keyboard Shortcuts', 'shortcuts', 'Shortcuts'), dialogCommand('Format support', 'formats'), dialogCommand('About Canvas Workshop', 'info')]]
   ];
   const setTypography = changes => editSelection(item => item.Kind === Kind.Text
     ? { ...item, Typography: { ...item.Typography, ...changes } } : item);
@@ -1581,21 +1954,26 @@ function Workshop() {
     { ...commands.Edit[0], label: 'Undo' }, { ...commands.Edit[1], label: 'Redo' }
   ];
   const fileGroups = [
-    group('New and open', [
-      withCaption(commands.File[0], 'New'), commands.File[1], withCaption(openFile, 'Open'),
-      ...commands.File.slice(3, 6), template('Open Examples')
+    group(canBrowse ? 'New and open' : 'New and upload', [
+      withCaption(commands.File[0], 'New'), commands.File[1], withCaption(openFile, canBrowse ? 'Open' : 'Upload'),
+      ...(canBrowse ? commands.File.slice(3, 6) : [digitalCamera]), template(canBrowse ? 'Open Examples' : 'Examples', 'examples')
     ]),
-    group('Save and export', [withCaption(save, 'Save'), ...commands.File.slice(7, 16)]),
+    group(workspaceFiles ? 'Save and export' : 'Download and export', [
+      ...(workspaceFiles ? [withCaption(save, 'Save'), commands.File[7]] : []),
+      withCaption(downloadProject, 'Download'), ...commands.File.slice(8, 16)
+    ]),
     group('Print and manage', [...commands.File.slice(16), command('Print Preview', 'pagePreview', () => previewOutput('print', print))]),
     ...(recent.length ? [group('Recent files', recent.map(file => command(file.name, 'open', () => importFile(file, false))))] : [])
   ];
   const tabs = [
     tab('home', 'Home', [
       group('Clipboard', [withCaption(pasteLayers, 'Paste'), withCaption(copyLayers, 'Copy'), iconOnly(cutLayers),
-        withCaption(commands.Edit[5], 'Paste as bitmap'), withCaption(commands.Edit[6], 'Paste as picture')]),
+        withCaption(commands.Edit[5], 'Paste as bitmap'), withCaption(commands.Edit[6], 'Paste as picture'),
+        command('Paste artwork', 'pasteArtwork', () => { setTransferInput(''); beginDialog('Paste artwork'); }, layerLimit)]),
       group('History', [...commands.Edit.slice(0, 2).map(iconOnly), withCaption(commands.Edit.at(-1), 'History')]),
-      group('Selection', commands.Edit.slice(10, 13)),
-      group('Objects', [commands.Edit[7], iconOnly(commands.Edit[8]), withCaption(commands.Edit[9], 'Rasterize copy')]),
+      group('Selection', [...selectionTools, ...commands.Edit.slice(10, 13)]),
+      group('Objects', [{ ...withCaption(commands.Arrange[0], 'Group'), directTouch: true },
+        commands.Edit[7], iconOnly(commands.Edit[8]), withCaption(commands.Edit[9], 'Rasterize copy')]),
       group('Formatting', [formatPainter, copyFormat, withCaption(applyFormat, 'Apply Format')])
     ]),
     tab('insert', 'Insert', [
@@ -1604,11 +1982,12 @@ function Workshop() {
       group('Links', [iconOnly(ribbon.web[5])])
     ]),
     tab('draw', 'Draw', [
-      group('Canvas tools', drawingTools.map(name => ({
-        ...withCaption(canvasTool(name), ['Move', 'Brush', 'Freeform'].includes(name) ? name : ''), pressed: tool === name
-      }))),
+      group('Canvas tools', drawingTools.map(name => {
+        const item = canvasTool(name);
+        return { ...withCaption(item, ['Move', 'Brush', 'Freeform', 'Region'].includes(name) ? item.label : ''), pressed: tool === name };
+      })),
       group('Paths and shapes', [iconOnly({ ...canvasTool('Nodes'), label: 'Edit path nodes', pressed: tool === 'Nodes' }),
-        command('More Shapes', 'shape', () => showCatalog('draw-shapes', 'More Shapes', 'shape'), layerLimit)]),
+        command('More Shapes', 'drawShapes', () => showCatalog('draw-shapes', 'More Shapes'), layerLimit)]),
       group('Brush presets', ribbon.draw),
       group('Brush settings', [], penControls)
     ]),
@@ -1633,7 +2012,17 @@ function Workshop() {
       group('Light and surface', [...ribbon.web.slice(0, 3), commands.Effects.at(-1)])
     ]),
     tab('arrange', 'Arrange', [
-      group('Group and transform', commands.Arrange.slice(0, 3).map((item, index) => withCaption(item, ['Group', 'Ungroup', 'Transform'][index]))),
+      group('Selection', selectionTools),
+      group('Rapid layout',[
+        { ...withCaption(command('Create Rapid Group','rapidGroup',()=>beginDialog('Create Rapid Group'),
+          selection.length<2||rapid.selectedGroup?'Select two or more objects or groups.':''),'Rapid Group'), directTouch: true },
+        withCaption(command(rapid.active?'Exit Rapid Group':'Edit Rapid Group',rapid.active?'rapidExit':'rapidEdit',()=>rapid.active?rapid.exit():rapid.start(),
+          rapid.selectedGroup?'':'Select a Rapid Group.'),rapid.active?'Exit group':'Edit group'),
+        command('Rapid Text','rapidText',()=>beginDialog('Rapid Text'))
+      ]),
+      group('Group and transform', commands.Arrange.slice(0, 3).map((item, index) => ({
+        ...withCaption(item, ['Group', 'Ungroup', 'Transform'][index]), directTouch: index < 2
+      }))),
       group('Order', commands.Arrange.slice(3, 7)),
       group('Rotate and flip', commands.Arrange.slice(7, 11)),
       group('Align', commands.Arrange.slice(11).map(item => withCaption(item, item.label.slice('Align '.length))),
@@ -1643,7 +2032,7 @@ function Workshop() {
       group('Web and animation', ribbon.web.slice(5)), group('Output', [...ribbon.output, exportImageCommand])
     ]),
     tab('view', 'View', [
-      group('Zoom', [...commands.View.slice(0, 5), commands.View[6], command('Actual size', 'fit', () => setZoom(1))]),
+      group('Zoom', [...commands.View.slice(0, 5), commands.View[6], command('Actual size', 'actualSize', () => setZoom(1))]),
       group('Workspace', [commands.View[5], ...commands.View.slice(7, 12), commands.View[13]]),
       group('Animation', [commands.View[12]]),
       group('Windows', commands.Window),
@@ -1652,8 +2041,26 @@ function Workshop() {
     tab('help', 'Help', [group('Canvas Workshop', commands.Help)])
   ];
 
+  const actionBox = tool === 'Move' && transformFrame && !rapid.active && !play && !busy &&
+    !dialog && !requestDetails && !contextHelp && !drag.current ? bounds([transformFrame]) : null;
+  const hoverGap = 10 / uiScale;
+  const overSelection = actionBox && cursor &&
+    cursor.X >= actionBox.X - hoverGap && cursor.X <= actionBox.Right + hoverGap &&
+    cursor.Y >= actionBox.Y - hoverGap && cursor.Y <= actionBox.Bottom + hoverGap;
+  const selectionActions = [
+    ...(rapid.wholeGroup ? [withCaption(command('Ungroup', 'ungroup', () => groupSelection(true)), 'Ungroup')] :
+      selection.length > 1 && !selection.some(index => layers[index].Rapid) ?
+        [withCaption(command('Group', 'group', () => groupSelection()), 'Group')] : []),
+    ...(!layerBlocked && layers.length + selection.length <= maxLayers ?
+      [command('Duplicate selected objects', 'clone', duplicate)] : []),
+    command('Delete selected objects', 'delete', removeLayer),
+  ];
+
   return <main ref={root} className={'workshop ' + mode + (defaults.HighContrast ? ' high-contrast' : '')}
-    onKeyDown={event => { if (event.key === 'Escape') setContextHelp(false); keyboard(event); }}
+    onKeyDown={event => {
+      if (event.key === 'Escape') setContextHelp(false);
+      keyboard(event);
+    }}
     onClickCapture={event => {
       if (!contextHelp) return;
       const target = event.target.closest('button, input, select, summary');
@@ -1783,11 +2190,11 @@ function Workshop() {
                 <EditorMenu name={'Actions for ' + container.Name} icon={<RibbonIcon name="more" />} disabled={busy}>
                   {[
                     command('Rename Layer', 'edit', () => nameLayer(container.Id)),
-                    command('Raise Layer', 'arrange', () => moveNamedLayer(container.Id, 1),
+                    command('Raise Layer', 'raise', () => moveNamedLayer(container.Id, 1),
                       layerIndex === project.NamedLayers.length - 1 ? 'This layer is already at the front.' : ''),
-                    command('Lower Layer', 'arrange', () => moveNamedLayer(container.Id, -1),
+                    command('Lower Layer', 'lower', () => moveNamedLayer(container.Id, -1),
                       !layerIndex ? 'This layer is already at the back.' : ''),
-                    command('Delete Empty Layer', 'erase', () => deleteNamedLayer(container.Id),
+                    command('Delete Empty Layer', 'delete', () => deleteNamedLayer(container.Id),
                       objects.length || project.NamedLayers.length === 1 ? 'Move its objects to another layer first.' : '')
                   ].map(item => <CommandButton key={item.label} command={item} />)}
                 </EditorMenu>
@@ -1798,7 +2205,8 @@ function Workshop() {
             onDrop={event => dropObject(event, index)}>
             <button aria-pressed={selection.includes(index)} className={!item.Visible ? 'layer-hidden' : ''}
               disabled={busy || !usableLayer(container)} draggable={!busy && usableLayer(container)}
-              title={item.Group ? 'Grouped object. Alt-click to edit this object on its own.' : 'Select object. Drag to change stacking order or layer.'}
+              title={item.Rapid?'Rapid Group. Double-click to edit connections.':item.Group ? 'Grouped object. Alt-click to edit this object on its own.' : 'Select object. Drag to change stacking order or layer.'}
+              onDoubleClick={()=>{if(item.Rapid&&rapid.selectedGroup)rapid.start()}}
               onClick={event => select(index, event.shiftKey || event.ctrlKey || event.metaKey, event.altKey)}
               onDragStart={event => {
                 objectDrag.current = { primary: index, indices: !event.altKey && selection.includes(index) ?
@@ -1823,27 +2231,65 @@ function Workshop() {
           <ToolbarButton command={command('Delete', 'erase', removeLayer)} disabled={!layer || busy} />
         </div>
       </aside>
+      <div className="artwork-pane">
       <section className={'stage tool-' + tool.toLowerCase().replaceAll(' ', '-') +
-        (Object.hasOwn(dragShapes, tool) ? ' drawing-shape' : '') + (scratch ? ' show-scratch' : '')} ref={stage} aria-label="Artwork viewport"
+        (drawingShape ? ' drawing-shape' : '') + (scratch ? ' show-scratch' : '')} ref={stage} aria-label="Artwork viewport"
+        {...touch.events}
+        onPointerDown={event => {
+          if (!event.target.classList.contains('canvas-position') && event.target !== event.currentTarget) return;
+          if (rapid.active) rapid.background.press(event);
+          else if (event.target !== event.currentTarget && (tool === 'Move' || tool === 'Region')) down(event);
+        }}
+        onPointerMove={rapid.background.move}
+        onPointerUp={rapid.background.release}
+        onPointerCancel={rapid.background.cancel}
+        onLostPointerCapture={event => {
+          touch.events.onLostPointerCapture(event);
+          rapid.background.cancel(event);
+        }}
         onDragOver={e => e.preventDefault()} onDrop={e => {
           e.preventDefault();
           const file = e.dataTransfer.files[0];
           if (file) importFile(file, !file.name.toLowerCase().endsWith('.canvaswork'));
         }}>
-        <div className="canvas-position"><div className="canvas-area">
+        <div className="canvas-position" style={touchPadding ? {
+          paddingInline: Math.max(20, viewport.width), paddingBlock: Math.max(20, viewport.height),
+        } : undefined}><div className="canvas-area">
           {rulers && <><Ruler pixels={layoutWidth} css={cssWidth} origin={origin.X} units={project.Units} dpi={project.Resolution} />
             <Ruler pixels={layoutHeight} css={cssHeight} origin={origin.Y} units={project.Units} dpi={project.Resolution} vertical /></>}
           <canvas ref={canvas} aria-label="Artwork canvas" tabIndex="0" width={Math.max(1, Math.round(cssWidth * pixelRatio))}
             height={Math.max(1, Math.round(cssHeight * pixelRatio))} data-cursor={tool === 'Move' ? cursorMode : undefined}
             style={{ width: cssWidth, height: cssHeight, cursor: tool === 'Move' && cursorMode !== 'rotate' ? cursorMode : undefined }}
+            onFocus={event => setKeyboardCanvas(event.currentTarget.matches(':focus-visible'))}
+            onBlur={() => setKeyboardCanvas(false)}
+            onDoubleClick={event=>{if(tool==='Move'&&rapid.selectedGroup&&selection.includes(objectAt(point(event))))rapid.start()}}
             onPointerDown={down} onPointerMove={movePointer}
             onPointerLeave={() => { setCursor(null); if (!drag.current) setCursorMode(null); }}
             onPointerUp={e => end(e)} onPointerCancel={e => end(e, true)} onLostPointerCapture={e => end(e, true)} />
+          {rapid.overlay}
         </div></div>
       </section>
+      {actionBox && <SelectionToolbar stage={stage} canvas={canvas} box={actionBox} origin={origin}
+        layoutWidth={layoutWidth} layoutHeight={layoutHeight} cssWidth={cssWidth} cssHeight={cssHeight}
+        viewport={viewport} large={largeHandles} actions={selectionActions}
+        revealed={Boolean(overSelection || keyboardCanvas || selectionPointer !== 'mouse')} />}
+      </div>
       {!narrow && !propertiesVisible && <div className="panel-rail properties-rail">{panelToggle('Properties')}</div>}
       <aside id={panelsId + 'Properties'} className="properties-panel" aria-label="Object properties" hidden={!propertiesVisible}>
         <div className="panel-head"><h2>Object properties</h2>{!narrow && panelToggle('Properties')}</div>
+        {rapid.wholeGroup && <label className="rapid-toggle">
+          <input type="checkbox" checked={!!rapid.selectedGroup} disabled={busy || rapid.dragging}
+            onChange={event=>{
+              const checked = event.target.checked;
+              if (checked && !selection.some(index => layers[index]?.PausedRapid)) beginDialog('Enable Rapid Group');
+              else rapid.toggle(checked);
+            }} />Rapid Group
+        </label>}
+        {rapid.contentScale !== undefined && <div className="rapid-scale" title="Content size relative to the group’s design size">
+          <span>Content scale</span><output aria-label="Content scale">{Math.round(rapid.contentScale * 1000) / 10}%</output>
+        </div>}
+        {rapid.controls??<>
+        {rapid.selectedGroup&&<button className="rapid-edit" onClick={()=>rapid.start()}>Edit Rapid Group connections</button>}
         <Inspector key={active.id + '/' + selected + '/' + inspectorRevision} layer={layer} apply={changeLayer} cutout={changeCutout} tracing={tool === 'Trace'}
           advanced={layer && <>
             <div className="button-wrap"><ToolbarButton command={command('Palette', 'palette', () => { setSolidPalette(false); beginDialog('Palette'); })} />
@@ -1866,7 +2312,7 @@ function Workshop() {
               start={setEditorTool} replace={() => replaceInput.current.click()} auto={autoTone}
               clear={what => changeLayer(what === 'mask' ? { ...layer, Masks: [], Path: null, Photo: { ...layer.Photo, Cutout: 0 } } :
                 { ...layer, Photo: { ...layer.Photo, Repairs: what === 'all' ? [] : layer.Photo.Repairs.slice(0, -1) } })} />}
-          </>} />
+          </>} /></>}
       </aside>
       {narrow && <div className="panel-tabs" role="group" aria-label="Editor panels">
         {panelToggle('Layers')}{panelToggle('Properties')}
@@ -1874,28 +2320,41 @@ function Workshop() {
     </div>
     <footer className="statusbar" aria-label="Drawing status">
       <div className="drawing-metrics">
-        <FlatButton icon="crop" aria-label="Canvas size and crop" title="Canvas size and crop"
+        <FlatButton icon="canvasSize" className="canvas-size-control" aria-label="Canvas size and crop"
+          title={`Canvas size and crop (${project.Width} × ${project.Height} px)`}
           onClick={() => beginDialog('Canvas size and crop')} disabled={busy}>
-          <span title={'Canvas Workshop card ' + cardRevision}>{project.Width} × {project.Height} px</span>
+          <span className="canvas-size-label" title={'Canvas Workshop card ' + cardRevision}>{project.Width} × {project.Height} px</span>
         </FlatButton>
         <span title={project.NamedLayers.length + ' layers'}>{layers.length} {layers.length === 1 ? 'object' : 'objects'}</span>
         {selection.length > 0 && <span>{selection.length} selected</span>}
         {layer && selection.length === 1 && <span className="cursor-readout" title={layer.Name + ' size'}>
-          Object {Math.round(layer.Width)} × {Math.round(layer.Height)} px
+          Object {formatLength(layer.Width)} × {formatLength(layer.Height)} px
         </span>}
-        {cursor && <span className="cursor-readout" title="Cursor coordinates">{Math.round(cursor.X)}, {Math.round(cursor.Y)} px</span>}
+        {cursor && <span className="cursor-readout" title="Cursor coordinates">{formatLength(cursor.X)}, {formatLength(cursor.Y)} px</span>}
       </div>
       <span className="status-message" role={error && !dialog ? 'alert' : 'status'} title={error || status}>{dialog ? status : (error || status)}</span>
       <div className="zoom" role="group" aria-label="Document zoom">
         <ToolbarButton command={command('Fit drawing', 'fit', () => setZoom(null))} pressed={zoom === null} />
-        <FlatButton aria-label="Zoom out" title="Zoom out" onClick={() => stepZoom(-10)}>−</FlatButton>
-        <input aria-label="Zoom percent" type="range" min="1" max="200" value={Math.round(scale * 100)}
+        <FlatButton className="zoom-step" aria-label="Zoom out" title="Zoom out" onClick={() => stepZoom(-10)}>−</FlatButton>
+        <input className="zoom-slider" aria-label="Zoom percent" aria-valuetext={`${zoomPercent}%`} type="range" min="1" max="200" value={zoomPercent}
           onChange={e => setZoom(Number(e.target.value) / 100)} />
-        <FlatButton aria-label="Zoom in" title="Zoom in" onClick={() => stepZoom(10)}>+</FlatButton>
-        <label className="zoom-value"><input type="number" aria-label="Exact zoom percent" min="1" max="200" value={Math.round(scale * 100)}
-          onChange={e => { if (e.target.value) setZoom(clamp(+e.target.value, 1, 200) / 100); }} />%</label>
+        <FlatButton className="zoom-step" aria-label="Zoom in" title="Zoom in" onClick={() => stepZoom(10)}>+</FlatButton>
+        <label className="zoom-value"><input type="number" inputMode="numeric" aria-label="Exact zoom percent" min="1" max="200" value={zoomPercent}
+          onChange={e => { if (e.target.value) setZoom(clamp(+e.target.value, 1, 200) / 100); }} /><span aria-hidden="true">%</span></label>
       </div>
     </footer>
+    {['Create Rapid Group', 'Enable Rapid Group'].includes(dialog) && <RapidCreationDialog close={closeDialog} create={settings => {
+      const created = dialog === 'Enable Rapid Group' ? rapid.toggle(true, settings) : rapid.start(true, settings);
+      if (created) closeDialog();
+    }} />}
+    {dialog === 'Rapid Text' && <RapidTextDialog project={project} layerId={activeLayer.Id}
+      indices={rapid.selectedGroup ? selection : []} close={closeDialog}
+      apply={(next,ids,inserted)=>{
+        if(inserted)rapid.exit();
+        commit(next,inserted?ids.at(-1):selected,ids,activeLayer.Id,true);
+        setTool('Move');setPlay(false);closeDialog();openPanel('Properties',true);
+        setStatus(inserted?'Inserted Rapid Group.':'Updated Rapid connections.');
+      }} />}
     {['New canvas','Canvas size and crop','Save project','Save As','Save and close','Export image'].includes(dialog) &&
       <FileDialog key={dialog} mode={dialog} project={dialog === 'New canvas' ? { ...blank(), ...defaults } : project}
         filename={filename} close={closeDialog} apply={applyDialog} busy={busy} hasSelection={!!selection.length}
@@ -1910,14 +2369,14 @@ function Workshop() {
       accept={(catalog.type === 'open' ? '.canvaswork,' : '') + photoTypes} close={closeDialog}
       choose={file => { closeDialog(); importFile(file, catalog.type === 'insert'); }} />}
     {dialog === 'Catalog' && catalog?.type === 'shapes' && <Dialog title={catalog.title} close={closeDialog}>
-      <div className="catalog-grid">
+      <div className="catalog-grid shape-catalog">
         {shapes.map(item => <CommandButton key={item.label} command={item} onRun={closeDialog} />)}
       </div>
     </Dialog>}
     {dialog === 'Catalog' && catalog?.type === 'draw-shapes' && <Dialog title={catalog.title} close={closeDialog}>
-      <div className="catalog-grid">{Object.entries(dragShapes).filter(([name]) => !drawingTools.includes(name)).map(([name, kind]) =>
+      <div className="catalog-grid shape-catalog">{Object.keys(dragShapes).filter(name => !drawingTools.includes(name)).map(name =>
         <button type="button" key={name} onClick={() => { setEditorTool(name); closeDialog(); }}>
-          <LayerThumbnail layer={{ Kind: kind }} />{name}
+          <RibbonIcon name={name.toLowerCase()} />{name}
         </button>)}</div>
     </Dialog>}
     {dialog === 'Open from Web' && <Dialog title={dialog} close={closeDialog}>
@@ -1930,15 +2389,15 @@ function Workshop() {
       <FlatButton icon="open" className="accent" disabled={!sourceUrl.trim() || busy} onClick={() => importWebImage()}>Open web image</FlatButton>
     </Dialog>}
     {dialog === 'Save for Use In' && <Dialog title={dialog} close={closeDialog}>
-      <CommandButton command={command('Web page with links', 'web', () => openExport('html'))} />
+      <CommandButton command={command('Web page with links', 'exportWeb', () => openExport('html'))} />
       <CommandButton command={command('Image for a document or slide', 'retouch', () => openExport('png'))} />
       <CommandButton command={animation} />
       <CommandButton command={dialogCommand('Printable layout', 'print', 'Print layout')} />
     </Dialog>}
     {dialog === 'Batch Save' && <Dialog title={dialog} close={closeDialog}>
-      <CommandButton command={command('All open pictures', 'window', () => batchExport(documents), busy ? 'Export in progress.' : '')} />
-      <CommandButton command={command('Choose image files', 'open', () => { closeDialog(); batchInput.current.click(); })} />
-      <CommandButton command={command('Choose a folder', 'open', () => { closeDialog(); folderInput.current.click(); })} />
+      <CommandButton command={command('All open pictures', 'exportOpen', () => batchExport(documents), busy ? 'Export in progress.' : '')} />
+      <CommandButton command={command('Choose image files', 'exportFiles', () => { closeDialog(); batchInput.current.click(); })} />
+      <CommandButton command={command('Choose a folder', 'exportFolder', () => { closeDialog(); folderInput.current.click(); })} />
     </Dialog>}
     {dialog === 'Effect Presets' && <Dialog title={dialog} close={closeDialog}>
       <p>Load a Canvas Workshop effects JSON file to apply a saved effect stack to the selected object. Windows DLL plug-ins require a native Windows editor.</p>
@@ -1963,6 +2422,7 @@ function Workshop() {
     {dialog === 'Tutorial' && <Dialog title={dialog} close={closeDialog}>
       <ol className="tutorial-steps">
         <li>Open Coastal Field Day from File → Open Examples. Expand a layer to select its individual objects.</li>
+        <li>Open Rapid Coast Card and double-click the coast illustration. Drag it to move the linked title and caption. Use Escape to finish editing.</li>
         <li>Add editable text with the Text ribbon. Use Designer Text to apply a style while keeping the words editable.</li>
         <li>Select an image object and use Crop &amp; size → Cut Out. Draw the mask and choose where the copy goes.</li>
         <li>Save the project and use Publish → Save for Use In to create a finished image.</li>
@@ -1971,7 +2431,13 @@ function Workshop() {
     </Dialog>}
     {dialog === 'About Canvas Workshop' && <Dialog title={dialog} close={closeDialog}>
       <p>Canvas Workshop is Pannrum’s local layer-based graphics editor. Card revision {cardRevision}.</p>
+      {mode === 'fullscreen' && <FlatButton icon="info" onClick={() => {
+        closeDialog();
+        setShowLayoutMeasurements(true);
+      }}>Measure full view</FlatButton>}
     </Dialog>}
+    {mode === 'fullscreen' && showLayoutMeasurements && <LayoutMeasurements context={hostContext} stage={stage}
+      close={() => setShowLayoutMeasurements(false)} />}
     {dialog === 'Ribbon settings' && <Dialog title={dialog} close={closeDialog}>
       <Property label="Collapse ribbon" type="checkbox" value={ribbonCollapsed} onChange={setRibbonCollapsed} />
       <Property label="Show quick access shortcuts" type="checkbox" value={quickAccessVisible} onChange={setQuickAccessVisible} />
@@ -1999,6 +2465,19 @@ function Workshop() {
         <FlatButton icon="save" className="accent" onClick={() => beginDialog('Save and close')}>Save changes</FlatButton></div></Dialog>}
     {dialog === 'Output preview' && output && <OutputPreview output={output} close={closeDialog}
       deliver={(blob, name) => run(() => deliver(blob, name))} />}
+    {dialog === 'Download through ChatGPT' && transfer?.blob && <Dialog title={dialog} close={() => { setTransfer(null); closeDialog(); }}>
+      <p>Send a copy of {transfer.name} to ChatGPT to create a download link.</p>
+      <FlatButton icon="save" className="accent" disabled={busy} onClick={() => run(async () => {
+        const { fileId } = await window.openai.uploadFile(new File([transfer.blob], transfer.name, { type: transfer.blob.type }));
+        const { downloadUrl } = await window.openai.getFileDownloadUrl({ fileId });
+        if (new URL(downloadUrl).protocol !== 'https:') throw Error('Invalid download URL.');
+        setTransfer({ name: transfer.name, downloadUrl });
+        setDialog('Download ready');
+      })}>Create download link</FlatButton>
+    </Dialog>}
+    {dialog === 'Download ready' && transfer?.downloadUrl && <Dialog title={dialog} close={() => { setTransfer(null); closeDialog(); }}>
+      <a href={transfer.downloadUrl} download={transfer.name} target="_blank" rel="noreferrer">Download {transfer.name}</a>
+    </Dialog>}
     {dialog === 'Copy output' && transfer && <Dialog title={dialog} close={() => { setTransfer(null); closeDialog(); }}>
       <p>This host has no file-download channel. Copy the output for {transfer.name}.</p>
       <textarea aria-label="Output data" readOnly value={transfer.data} onFocus={event => event.target.select()} />
@@ -2009,6 +2488,18 @@ function Workshop() {
         const project = await readProject(new File([transferInput], 'imported.canvaswork', { type: 'application/json' }));
         replace(project, 'imported'); setTransferInput(''); setDialog('');
       })}>Open pasted project</FlatButton>
+    </Dialog>}
+    {dialog === 'Paste artwork' && <Dialog title={dialog} close={closeDialog}>
+      <p>Paste the data from Copy artwork to add objects to {filename} on {activeLayer.Name}.</p>
+      <label className="field">Artwork data<textarea className="rapid-text" value={transferInput}
+        onChange={event => setTransferInput(event.target.value)} /></label>
+      <FlatButton icon="paste" className="accent" disabled={!transferInput.trim()} onClick={() => {
+        try {
+          addArtwork(parsePictureAppend(transferInput), true);
+          setTransferInput('');
+          closeDialog();
+        } catch (err) { setError(err instanceof SyntaxError ? 'Paste the complete artwork data.' : err.message); }
+      }}>Add artwork</FlatButton>
     </Dialog>}
     {dialog === 'Find open pictures' && <Dialog title={dialog} close={closeDialog}>
       <Property label="Name or picture metadata" value={query} onChange={setQuery} />
@@ -2036,14 +2527,18 @@ function Workshop() {
       <p>Ctrl+A selects all editable objects. Ctrl+C, X and V copy, cut and paste objects between open projects. Ctrl+D duplicates, Ctrl+G groups, and Ctrl+Shift+G ungroups.</p>
       <p>Ctrl+F1 collapses or expands the ribbon. F10 focuses the ribbon tabs. Use Left and Right to switch tabs, Down to enter a tab, and F6 to move between workspace areas.</p>
       <p>F2 and F3 toggle panels. Shift-click adds an object or group. Alt-click selects one object inside a group. Drag an object row to reorder it or move it to another visible, unlocked layer.</p>
+      <p>With Select active, drag blank space to select objects. Drag any selected object to move the selection. Use Group in the floating selection toolbar to group multiple objects.</p>
       <p>Drag a corner to resize proportionally, an edge to resize on one axis, or the round handle to rotate. Ctrl-drag resizes around the centre.</p>
       <p>Ctrl+Z undoes an edit. Ctrl+Y redoes it. Escape cancels the current gesture or preview.</p>
+      <p>On touch screens, drag with two fingers to pan the canvas. Pinch to zoom around the point between your fingers.</p>
+      <p>Select a group and check Rapid Group in Object properties to edit connections. Uncheck to pause them. Use Arrange → Rapid Text to paste a group or change its links. Double-click a Rapid Group to edit, Alt-click to enter one level, Ctrl+Alt-click to select the deepest object and Escape to leave one level.</p>
     </Dialog>}
     {dialog === 'History' && <Dialog title={dialog} close={closeDialog}>
       <p>{history.before.length} earlier edits · {history.after.length} later edits</p>
       <div className="button-wrap"><FlatButton icon="undo" disabled={!history.before.length} onClick={() => travel('before')}>Undo edit</FlatButton>
         <FlatButton icon="redo" disabled={!history.after.length} onClick={() => travel('after')}>Redo edit</FlatButton></div>
     </Dialog>}
+    {!dialog && requestDetails && <RequestDetails {...requestDetails} close={() => setRequestDetails(null)} />}
     {dialog && error && <div className="dialog-error" role="alert">{error}</div>}
   </main>;
 }

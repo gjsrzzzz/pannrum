@@ -13,7 +13,10 @@ const bundle = { bundle: true, minify: true, legalComments: 'eof' };
 const app = await build({ ...bundle, entryPoints: ['src/workshop/app.jsx'], write: false, platform: 'browser',
   format: 'iife', target: 'es2022', define: { 'process.env.NODE_ENV': '"production"' } });
 const template = (await fs.readFile('src/workshop/index.html', 'utf8')).replaceAll('\r\n', '\n');
-const style = (await fs.readFile('src/workshop/style.css', 'utf8')).replaceAll('\r\n', '\n');
+const style = (await Promise.all([
+  fs.readFile('src/workshop/style.css', 'utf8'),
+  fs.readFile('vendor/pannrum-rapid/ui/connection-toolbar.css', 'utf8'),
+])).join('\n').replaceAll('\r\n', '\n');
 const script = app.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 const unversioned = template.replace('<!-- STYLE -->', () => '<style>' + style + '</style>')
   .replace('<!-- SCRIPT -->', () => '<script>' + script + '</script>');

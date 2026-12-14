@@ -2,6 +2,7 @@ import { Kind, inversePoint, namedLayer, objectOrder } from './model.mjs';
 import { adjustImage, finishLayer } from './pixels.mjs';
 import { selectionFrame, selectionHandles } from './selection.mjs';
 import { localToWorld } from './workspace.mjs';
+import { rapidAppearances } from './rapid-appearance.mjs';
 
 const points = list => list.map(([X, Y]) => ({ X, Y }));
 const polygons = {
@@ -18,6 +19,10 @@ const polygons = {
     return { X: .5 + radius * Math.cos(angle), Y: .5 + radius * Math.sin(angle) };
   })
 };
+
+export function shapePoints(kind, calloutTip = .5) {
+  return kind === Kind.Callout ? points([[0, 0], [1, 0], [1, .72], [.53, .72], [calloutTip, 1], [.22, .72], [0, .72]]) : polygons[kind];
+}
 
 export const cssColor = value => value.length === 9 ? '#' + value.slice(3) + value.slice(1, 3) : value;
 const bitmaps = new Map();
@@ -42,8 +47,7 @@ export function imageFor(bytes) {
 function geometry(layer) {
   const path = new Path2D();
   const { Width: w, Height: h, Kind: kind, Photo, Path, BrushWidth } = layer;
-  const data = kind === Kind.Stroke || kind === Kind.Image && Photo.Cutout === 2 ? Path :
-    kind === Kind.Callout ? points([[0, 0], [1, 0], [1, .72], [.53, .72], [layer.Transform.Adjust, 1], [.22, .72], [0, .72]]) : polygons[kind];
+  const data = kind === Kind.Stroke || kind === Kind.Image && Photo.Cutout === 2 ? Path : shapePoints(kind, layer.Transform?.Adjust);
   if (kind === Kind.Ellipse || kind === Kind.Image && Photo.Cutout === 1) path.ellipse(w / 2, h / 2, w / 2, h / 2, 0, 0, 2 * Math.PI);
   else if (kind === Kind.Stroke && data.length === 1) path.arc(data[0].X * w, data[0].Y * h, BrushWidth / 2, 0, 2 * Math.PI);
   else if (data?.length) {
@@ -318,8 +322,9 @@ export function paint(ctx, project, images, options = {}) {
     for (let y = grid; y < project.Height; y += grid) { ctx.moveTo(0, y); ctx.lineTo(project.Width, y); }
     ctx.stroke();
   }
+  const appearance = rapidAppearances(project.Layers);
   for (const index of objectOrder(project)) {
-    const layer = project.Layers[index];
+    const layer = appearance(project.Layers[index]);
     if (!layer.Visible || !namedLayer(project, layer.LayerId).Visible || layer.Opacity <= 0) continue;
     let animated = layer;
     if (time !== undefined) {
@@ -342,7 +347,7 @@ export function paint(ctx, project, images, options = {}) {
   const frame = selectionFrame(project.Layers, selectedIndices);
   const uiScale = options.uiScale ?? scale;
   if (frame) {
-    const { corners, handles, top, rotation } = selectionHandles(frame, uiScale);
+    const { corners, handles, top, rotation } = selectionHandles(frame, uiScale, options.largeHandles);
     ctx.save();
     ctx.beginPath();
     ctx.moveTo(corners[0].X, corners[0].Y);
@@ -364,10 +369,11 @@ export function paint(ctx, project, images, options = {}) {
       ctx.stroke();
       ctx.strokeStyle = '#072D32';
       ctx.lineWidth = 1 / uiScale;
+      const halfSize = (options.largeHandles ? 6 : 3.5) / uiScale;
       for (const handle of handles) {
         ctx.beginPath();
-        if (handle.type === 'Rotate') ctx.arc(handle.X, handle.Y, 4.5 / uiScale, 0, Math.PI * 2);
-        else ctx.rect(handle.X - 3.5 / uiScale, handle.Y - 3.5 / uiScale, 7 / uiScale, 7 / uiScale);
+        if (handle.type === 'Rotate') ctx.arc(handle.X, handle.Y, halfSize + 1 / uiScale, 0, Math.PI * 2);
+        else ctx.rect(handle.X - halfSize, handle.Y - halfSize, halfSize * 2, halfSize * 2);
         ctx.fill();
         ctx.stroke();
       }
