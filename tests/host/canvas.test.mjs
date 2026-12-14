@@ -964,6 +964,11 @@ test('File examples open independent SVG projects and export an animated GIF', {
   const preview = card.getByRole('dialog', { name: 'Output preview' });
   await preview.frameLocator('iframe').getByRole('img').waitFor({ timeout: 5000 });
   await preview.getByRole('button', { name: 'Close', exact: true }).click();
+
+  // Web import belongs to the workspace-enabled file commands.
+  await context.unroute('**/api/host/file-workspaces');
+  await page.reload();
+  await page.getByRole('button', { name: 'Canvas Workshop', exact: true }).click();
   await main.getByRole('tab', { name: 'File', exact: true }).click();
   await main.getByRole('button', { name: 'Open from Web', exact: true }).click();
   const web = card.getByRole('dialog', { name: 'Open from Web' });
@@ -971,7 +976,7 @@ test('File examples open independent SVG projects and export an animated GIF', {
   await web.getByLabel('Saved web page').setInputFiles({ name: 'saved.html', mimeType: 'text/html',
     buffer: Buffer.from('<img alt="Blue square" src="data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64') + '">') });
   await web.getByRole('button', { name: 'Blue square', exact: true }).click();
-  await card.getByRole('button', { name: 'web-image', exact: true }).waitFor();
+  await card.locator('.document-name').filter({ hasText: /^web-image$/ }).waitFor();
   assert.deepEqual(errors, []);
 });
 
