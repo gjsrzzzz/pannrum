@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pannrum</title><link rel="icon" href="/favicon.ico" type="image/x-icon"><link rel="stylesheet" href="/host.css"></head><body>
 <header><strong>Pannrum - Local Chat</strong><nav>
- <button id="file-workspaces-button" type="button" hidden>Workspaces</button>
+ <button id="file-workspaces-button" type="button" hidden>Workspace</button>
  <button id="plugins-button">Plugins &amp; skills</button><button id="settings-button">AI connections</button><button id="logs-button">View logs</button>
 </nav></header>
 <div id="layout"><aside id="sidebar"><div class="sidebar-heading" role="group" aria-labelledby="chats-heading">
@@ -31,7 +31,8 @@
 <dialog id="file-workspaces" aria-labelledby="file-workspaces-title">
   <h2 id="file-workspaces-title">File workspaces</h2>
   <label>Active workspace<select id="file-workspace-select"></select></label>
-  <label>Folder path<input id="file-workspace-folder" placeholder="C:\Users\you\Documents\Workspace"></label>
+  <p id="file-workspace-location" class="muted"></p>
+  <label>Folder path<input id="file-workspace-folder"></label>
   <p id="file-workspace-error" role="alert"></p>
   <div class="actions"><button type="button" id="file-workspace-register">Register folder</button><button type="button" id="file-workspace-create">Create workspace</button><button type="button" id="file-workspace-done">Done</button></div>
 </dialog>

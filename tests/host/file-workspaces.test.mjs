@@ -39,6 +39,7 @@ test('chat opens a workspace project and the editor saves it inside the selected
   const h = await harness(t);
   const { value: settings } = await h.call('/api/host/file-workspaces');
   const root = settings.entries[0].root;
+  assert.equal(root, await fs.realpath(path.join(h.data, 'pannrum-workspace')));
   await fs.writeFile(path.join(root, 'Plan.canvaswork'), JSON.stringify(blank(420, 300)));
   await fs.mkdir(path.join(root, 'Reports'));
   await fs.writeFile(path.join(root, 'Reports', 'Other.canvaswork'), JSON.stringify(blank(300, 200)));
@@ -48,7 +49,10 @@ test('chat opens a workspace project and the editor saves it inside the selected
   const page = await browser.newPage();
   page.on('dialog', dialog => dialog.accept());
   await page.goto(h.launch.url);
-  await page.getByRole('button', { name: 'pannrum-workspace', exact: true }).waitFor();
+  const workspace = page.getByRole('button', { name: 'Workspace', exact: true });
+  await workspace.click();
+  assert.equal(await page.locator('#file-workspace-location').textContent(), root);
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Open Plan.canvaswork');
   await page.getByRole('button', { name: 'Send message' }).click();
   await page.getByText('Opened Plan.canvaswork.', { exact: true }).first().waitFor();

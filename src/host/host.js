@@ -315,7 +315,9 @@ function renderFileWorkspaces() {
   const picker = $('file-workspace-select');
   picker.replaceChildren(...fileWorkspaces.entries.map(entry => new Option(entry.name, entry.id)));
   picker.value = fileWorkspaces.active;
-  $('file-workspaces-button').textContent = picker.selectedOptions[0].textContent;
+  const active = fileWorkspaces.entries.find(entry => entry.id === fileWorkspaces.active);
+  $('file-workspace-location').textContent = active.root;
+  $('file-workspaces-button').title = active.root;
 }
 
 $('file-workspaces-button').onclick = () => $('file-workspaces').showModal();
