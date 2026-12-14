@@ -12,6 +12,14 @@ const backupPrefix = '.replace-';
 const packageName = /^[a-z][a-z0-9-]{1,60}$/;
 const brokerProtocol = manifest => manifest._meta?.['io.pannrum.plugins']?.brokerProtocolVersion;
 
+function codeModeDirectTools(manifest) {
+  const tools = manifest._meta?.['io.pannrum']?.definitions?.[0]?.codeMode?.directTools;
+  if (tools === undefined) return [];
+  if (!Array.isArray(tools) || tools.some(name => typeof name !== 'string' || !/^[\w-]{1,64}$/.test(name) || name === 'run_typescript') ||
+      new Set(tools).size !== tools.length) throw Error('Invalid Code Mode direct tool declarations.');
+  return tools;
+}
+
 async function exists(file) {
   return fs.access(file).then(() => true, error => {
     if (error.code === 'ENOENT') return false;
@@ -28,6 +36,7 @@ export function validateManifest(value) {
   if (config?.command && config.command !== 'node') throw Error('Use the host-provided Node runtime.');
   if (config?.env && Object.keys(config.env).some(k => /^(PATH|NODE_OPTIONS|OPENAI_API_KEY|AZURE_OPENAI_API_KEY)$/i.test(k))) throw Error('Plugins cannot override runtime settings or receive host model credentials.');
   pluginDefinitions(value);
+  codeModeDirectTools(value);
   if (brokerProtocol(value) !== undefined && brokerProtocol(value) !== 1) throw Error('Unsupported Code Mode broker protocol.');
   return value;
 }
@@ -224,6 +233,7 @@ export class PluginManager {
     const tools = [], mapping = {};
     for (const id of ids) {
       const plugin = await this.connect(id);
+      let publicTools = plugin.tools;
       if (plugin.codeMode) {
         if (!appTools) continue;
         const name = id.replaceAll('-', '_') + '__run_typescript';
@@ -233,9 +243,11 @@ export class PluginManager {
             callApp: (name, args, deadline) => callApp(id, name, args, uri, { opener, signal: deadline }) }) };
         tools.push({ type: 'function', name, description: this.codeMode.toolDescription(bindings),
           parameters: this.codeMode.sourceSchema, strict: false });
-        continue;
+        const directTools = codeModeDirectTools(plugin.manifest);
+        publicTools = plugin.tools.filter(tool => directTools.includes(tool.name) &&
+          tool._meta?.['pannrum/appTool'] !== true && !bindings.some(binding => binding.name === tool.name));
       }
-      for (const tool of plugin.tools) {
+      for (const tool of publicTools) {
         if (tool._meta?.ui?.visibility?.length && !tool._meta.ui.visibility.includes('model')) continue;
         const resourceUri = tool._meta?.ui?.resourceUri;
         const app = tool._meta?.['pannrum/appTool'] === true;

@@ -349,19 +349,8 @@ function fileOperation(view, operation, args) {
   if (!view.fileScope || view.fileScope !== fileWorkspaces?.active || currentWorkspace?.view !== view) {
     throw Error('The editor’s workspace has closed.');
   }
-  const { path, data, revision } = args ?? {};
-  return api('/api/host/workspace-files', { workspaceId: view.fileScope, operation, path, data, revision });
-}
-
-async function saveWorkspaceFile(view, name, data) {
-  const opened = view.openedFile;
-  const folder = opened?.path.split('/').slice(0, -1).join('/') ?? '';
-  const selected = await workspaceUi.pickWorkspaceFile({ filename: name, start: folder,
-    list: path => fileOperation(view, 'list', { path }) });
-  if (!selected) throw Error('Save cancelled.');
-  const revision = selected.exists ? (selected.path === opened?.path ? opened.revision :
-    (await fileOperation(view, 'read', { path: selected.path })).revision) : null;
-  view.openedFile = { path: selected.path, ...await fileOperation(view, 'write', { path: selected.path, data, revision }) };
+  const { path, data, revision, name } = args ?? {};
+  return api('/api/host/workspace-files', { workspaceId: view.fileScope, operation, path, data, revision, name });
 }
 
 async function openWorkspacePath(workspace, path) {
@@ -575,10 +564,19 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
   if (workspace === currentWorkspace) syncWorkspace();
 
   bridge.oncalltool = async params => {
+    if (params.name === 'pannrum_save_workspace_file' && fileScope) {
+      const { filename, data } = params.arguments ?? {};
+      view.usesWorkspaceSaveTool = true;
+      const saved = await workspaceUi.saveWorkspaceFile({ filename, data, opened: view.openedFile,
+        fileOperation: (operation, args) => fileOperation(view, operation, args) });
+      if (saved) view.openedFile = saved;
+      return { content: [], structuredContent: { saved: Boolean(saved) } };
+    }
     const fileTool = /^pannrum_workspace_(list|read|write|append)$/.exec(params.name)?.[1];
     if (fileTool && fileScope) return { content: [], structuredContent: await fileOperation(view, fileTool, params.arguments) };
     if (params.name === 'pannrum_pick_workspace_file' && fileScope) {
       const selection = await workspaceUi.pickWorkspaceFile({ list: path => fileOperation(view, 'list', { path }),
+        createFolder: (path, name) => fileOperation(view, 'createFolder', { path, name }),
         accepts: name => workspaceUi.editorFormat(name) === fileFormat });
       const file = selection && await fileOperation(view, 'read', selection);
       return { content: [], ...(file && { structuredContent: file }) };
@@ -616,17 +614,24 @@ async function openPlugin(workspace, id, resultEvent, appTool) {
     return {};
   };
   if (id !== workshopId || fileScope) bridge.ondownloadfile = async ({ contents }) => {
-    if (workspace !== currentWorkspace || workspace.view !== view || (!fileScope && !navigator.userActivation.isActive))
-      throw Error('Use the download button in the active plugin.');
     const [item] = contents;
     const resource = item?.resource;
+    const legacySave = fileScope && !view.usesWorkspaceSaveTool && resource?._meta?.['io.pannrum.downloadCopy'] !== true;
+    if (workspace !== currentWorkspace || workspace.view !== view || (!legacySave && !navigator.userActivation.isActive))
+      throw Error('Use the download button in the active plugin.');
     const filename = /^file:\/\/\/([^/?#]+)$/.exec(resource?.uri ?? '')?.[1];
     if (contents.length !== 1 || item?.type !== 'resource' || !filename ||
         typeof resource.blob !== 'string' || resource.blob.length > 32_000_000)
       throw Error('The plugin must provide a single embedded file below 24 MB.');
     const name = decodeURIComponent(filename).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim();
     if (!name || name === '.' || name === '..') throw Error('The plugin provided an invalid filename.');
-    if (fileScope) { await saveWorkspaceFile(view, name, resource.blob); return {}; }
+    if (legacySave) {
+      const saved = await workspaceUi.saveWorkspaceFile({ filename: name, data: resource.blob, opened: view.openedFile,
+        fileOperation: (operation, args) => fileOperation(view, operation, args) });
+      if (!saved) throw Error('Save cancelled.');
+      view.openedFile = saved;
+      return {};
+    }
     const bytes = Uint8Array.fromBase64(resource.blob);
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
     const link = document.createElement('a');

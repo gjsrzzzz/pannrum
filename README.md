@@ -31,6 +31,8 @@ Open `desktop-dist/Pannrum/Pannrum.exe` and select **Canvas Workshop** in the si
 
 The desktop installer bundles the Code Mode sandbox from the pinned `codemode` submodule. Install the DOCX Editor `.mcpb` in **Plugins & skills**, select **DOCX Editor** and choose an AI connection to edit the open document from chat. Set `PANNRUM_CODEMODE_SOURCE` to use a different runner checkout for development.
 
+A Code Mode plugin can list ordinary MCP server tools in its manifest under `_meta["io.pannrum"].definitions[0].codeMode.directTools`. The desktop host offers those tools alongside the runner. App-only tools and workbook or document tools bound to the runner stay within Code Mode.
+
 ## Launch from an IDE
 
 Open the `pannrum` folder, initialize the `codemode` submodule, and install both sets of dependencies as shown above.

@@ -59,7 +59,8 @@ export function createServer({ allowPictureCreation = false, additionalApps = []
   });
   server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: apps.flatMap(app => app.resources) }));
   server.setRequestHandler(ReadResourceRequestSchema, ({ params }) => {
-    const app = apps.find(app => app.resources.some(resource => resource.uri === params.uri));
+    const app = apps.find(app => app.resources.some(resource => resource.uri === params.uri)) ??
+      additionalApps.find(app => app.matchesResource?.(params.uri));
     if (!app) throw new McpError(ErrorCode.InvalidParams, 'Unknown Pannrum card.');
     return app.readResource(params);
   });
